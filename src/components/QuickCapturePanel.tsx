@@ -1,15 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { LIFE_DOMAINS, type LifeDomain } from '../engine/index.ts';
 import { useAppStore } from '../store/appStore.ts';
-
-const DOMAIN_LABELS: Record<LifeDomain, string> = {
-  work_career: 'Work & Career',
-  learning_skills: 'Learning & Skills',
-  fun_projects: 'Fun & Tech Projects',
-  health_fitness: 'Health & Fitness',
-  social_relationships: 'Social & Relationships',
-  admin_maintenance: 'Admin & Life Maintenance',
-};
+import { DOMAIN_LABELS } from './labels.ts';
 
 export function QuickCapturePanel() {
   const submitQuickCapture = useAppStore((state) => state.submitQuickCapture);

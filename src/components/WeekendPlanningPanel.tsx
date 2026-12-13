@@ -21,15 +21,7 @@ import {
   promoteIdeaToNode,
 } from '../rituals/index.ts';
 import { useAppStore } from '../store/appStore.ts';
-
-const DOMAIN_LABELS: Record<LifeDomain, string> = {
-  work_career: 'Work & Career',
-  learning_skills: 'Learning & Skills',
-  fun_projects: 'Fun & Tech Projects',
-  health_fitness: 'Health & Fitness',
-  social_relationships: 'Social & Relationships',
-  admin_maintenance: 'Admin & Maintenance',
-};
+import { DOMAIN_LABELS, HORIZON_LABELS } from './labels.ts';
 
 export function WeekendPlanningPanel() {
   const graph = useAppStore((state) => state.graph);
@@ -413,7 +405,7 @@ export function WeekendPlanningPanel() {
                 >
                   {HORIZONS.map((h) => (
                     <option key={h} value={h}>
-                      {h}
+                      {HORIZON_LABELS[h]}
                     </option>
                   ))}
                 </select>

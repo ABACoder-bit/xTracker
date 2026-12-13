@@ -20,6 +20,7 @@ import {
 } from '../engine/index.ts';
 import type { PendingInboxCapture, TriageDecision } from '../flows/index.ts';
 import { useAppStore } from '../store/appStore.ts';
+import { DOMAIN_LABELS, HORIZON_LABELS } from './labels.ts';
 
 type DestinationOption =
   | 'active_orbit'
@@ -27,23 +28,6 @@ type DestinationOption =
   | 'idea_vault'
   | 'habit'
   | 'discard';
-
-const DOMAIN_LABELS: Record<LifeDomain, string> = {
-  work_career: 'Work & Career',
-  learning_skills: 'Learning & Skills',
-  fun_projects: 'Fun & Tech Projects',
-  health_fitness: 'Health & Fitness',
-  social_relationships: 'Social & Relationships',
-  admin_maintenance: 'Admin & Maintenance',
-};
-
-const HORIZON_LABELS: Record<Horizon, string> = {
-  life: 'Life Goal',
-  six_month: '6-Month Horizon',
-  quarterly: 'Quarterly (3-Month)',
-  cycle: '3-Week Cycle / Initiative',
-  task: 'Atomic Task',
-};
 
 function MergeTriageItemForm({
   currentItem,

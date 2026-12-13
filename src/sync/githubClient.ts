@@ -200,6 +200,8 @@ export class GitHubSyncClient {
       response = await this.fetchImpl(url, {
         method: init.method,
         headers,
+        // Bypass browser HTTP cache on GitHub Contents GETs without custom headers that break CORS
+        ...(init.method === 'GET' ? { cache: 'no-store' as RequestCache } : {}),
         ...(init.body !== undefined ? { body: init.body } : {}),
       });
     } catch (err) {

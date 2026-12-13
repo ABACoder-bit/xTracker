@@ -578,3 +578,23 @@ body {
   padding-top: 0.45rem;
   border-top: 1px solid #1e293b;
 }
+
+.field-help {
+  margin-top: 0.35rem;
+  font-size: 0.82rem;
+  color: #94a3b8;
+}
+
+.field-help summary {
+  cursor: pointer;
+  color: #7dd3fc;
+}
+
+.field-help p {
+  margin: 0.4rem 0 0;
+  padding: 0.55rem 0.7rem;
+  border-radius: 0.45rem;
+  background-color: #0b1020;
+  border: 1px solid #1e293b;
+  line-height: 1.45;
+}

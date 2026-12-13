@@ -136,6 +136,15 @@ export function OnboardingScreen() {
             onChange={(e) => setPat(e.target.value)}
             disabled={submitting}
           />
+          <details className="field-help">
+            <summary>How to create a GitHub Fine-Grained PAT</summary>
+            <p>
+              GitHub → Settings → Developer settings → Personal access tokens → Fine-grained
+              tokens → Generate new token → Only select <code>xTracker_Data</code> →
+              Repository permissions: <strong>Contents: Read and write</strong> (Metadata:
+              Read-only auto-selected).
+            </p>
+          </details>
           {fieldErrors.pat ? <p className="field-error">{fieldErrors.pat}</p> : null}
         </div>
 
@@ -153,6 +162,10 @@ export function OnboardingScreen() {
             onChange={(e) => setPassphrase(e.target.value)}
             disabled={submitting}
           />
+          <p className="muted-note" style={{ margin: '0.2rem 0 0' }}>
+            First device: choose and save this passphrase—it encrypts your vault.
+            Additional devices: enter the same passphrase to unlock.
+          </p>
           {fieldErrors.passphrase ? (
             <p className="field-error">{fieldErrors.passphrase}</p>
           ) : null}
@@ -176,7 +189,7 @@ export function OnboardingScreen() {
         </div>
 
         <div className="field">
-          <label htmlFor="llmApiKey">LLM API Key (optional, Phase 3B)</label>
+          <label htmlFor="llmApiKey">Gemini API Key (optional — for AI triage)</label>
           <input
             id="llmApiKey"
             name="llmApiKey"

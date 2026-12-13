@@ -14,6 +14,11 @@ import {
   type StrategicHorizon,
 } from '../rituals/index.ts';
 import { useAppStore } from '../store/appStore.ts';
+import {
+  DOMAIN_LABELS,
+  HORIZON_LABELS,
+  getDefaultQuarterPlan,
+} from './labels.ts';
 
 const STRATEGIC_LABELS: Record<StrategicHorizon, string> = {
   life: 'Life Goal (North Star)',
@@ -30,8 +35,9 @@ export function QuarterlySitDownPanel() {
   const [goalHorizon, setGoalHorizon] = useState<StrategicHorizon>('quarterly');
   const [goalParentId, setGoalParentId] = useState('');
 
-  const [quarterLabel, setQuarterLabel] = useState('2027-Q1');
-  const [quarterStartDate, setQuarterStartDate] = useState('2027-01-04');
+  const [initialQuarterPlan] = useState(() => getDefaultQuarterPlan());
+  const [quarterLabel, setQuarterLabel] = useState(initialQuarterPlan.quarterLabel);
+  const [quarterStartDate, setQuarterStartDate] = useState(initialQuarterPlan.startDate);
   const [cycleTitles, setCycleTitles] = useState<[string, string, string, string]>([
     '',
     '',
@@ -240,7 +246,7 @@ export function QuarterlySitDownPanel() {
               >
                 {LIFE_DOMAINS.map((d) => (
                   <option key={d} value={d}>
-                    {d}
+                    {DOMAIN_LABELS[d]}
                   </option>
                 ))}
               </select>
@@ -259,7 +265,7 @@ export function QuarterlySitDownPanel() {
                 <option value="">Standalone</option>
                 {eligibleParents.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.title} ({p.horizon})
+                    {p.title} ({HORIZON_LABELS[p.horizon]})
                   </option>
                 ))}
               </select>

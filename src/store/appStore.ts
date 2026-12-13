@@ -377,37 +377,38 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  resetDeviceVault: async (vault = defaultLocalVault) => {
-    await vault.clearAll();
-    set({
-      vaultState: 'onboarding',
-      repoLabel: null,
-      deviceId: null,
-      queuedCount: 0,
-      onboardingMode: null,
-      hasLlmApiKey: false,
-      vaultError: null,
-      activeTab: 'compass',
-      graph: null,
-      habits: null,
-      graphSha: undefined,
-      habitsSha: undefined,
-      graphDirty: false,
-      habitsDirty: false,
-      presentationMode: 'reroll',
-      pendingInbox: [],
-      syncError: null,
-      lastSyncedAt: null,
-      compassMinutesInput: '45',
-      compassEnergy: 'medium',
-      compassMoodTagsInput: '',
-      compassExcludedIds: [],
-      compassRerollsUsed: 0,
-      compassAcceptedId: null,
-      pendingHabitTimeLogs: [],
-      galaxyFocusNodeId: null,
-    });
-  },
+  resetDeviceVault: (vault = defaultLocalVault) =>
+    enqueueStoreMutation(async () => {
+      await vault.clearAll();
+      set({
+        vaultState: 'onboarding',
+        repoLabel: null,
+        deviceId: null,
+        queuedCount: 0,
+        onboardingMode: null,
+        hasLlmApiKey: false,
+        vaultError: null,
+        activeTab: 'compass',
+        graph: null,
+        habits: null,
+        graphSha: undefined,
+        habitsSha: undefined,
+        graphDirty: false,
+        habitsDirty: false,
+        presentationMode: 'reroll',
+        pendingInbox: [],
+        syncError: null,
+        lastSyncedAt: null,
+        compassMinutesInput: '45',
+        compassEnergy: 'medium',
+        compassMoodTagsInput: '',
+        compassExcludedIds: [],
+        compassRerollsUsed: 0,
+        compassAcceptedId: null,
+        pendingHabitTimeLogs: [],
+        galaxyFocusNodeId: null,
+      });
+    }),
 
   syncWorkspace: (options) =>
     enqueueStoreMutation(async () => {

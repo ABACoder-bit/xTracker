@@ -6,6 +6,7 @@ import {
 } from '../engine/index.ts';
 import { buildGalaxySceneData } from '../galaxy/index.ts';
 import { useAppStore } from '../store/appStore.ts';
+import { DOMAIN_LABELS, HORIZON_LABELS } from './labels.ts';
 
 const LazyGalaxy3DCanvas = lazy(() => import('./Galaxy3DCanvas.tsx'));
 
@@ -37,8 +38,10 @@ class CanvasErrorBoundary extends Component<
 export function Galaxy3DPanel() {
   const graph = useAppStore((state) => state.graph);
   const habits = useAppStore((state) => state.habits);
+  const presentationMode = useAppStore((state) => state.presentationMode);
   const compassMinutesInput = useAppStore((state) => state.compassMinutesInput);
   const compassEnergy = useAppStore((state) => state.compassEnergy);
+  const compassMoodTagsInput = useAppStore((state) => state.compassMoodTagsInput);
   const compassExcludedIds = useAppStore((state) => state.compassExcludedIds);
   const galaxyFocusNodeId = useAppStore((state) => state.galaxyFocusNodeId);
   const setGalaxyFocusNodeId = useAppStore((state) => state.setGalaxyFocusNodeId);
@@ -50,22 +53,44 @@ export function Galaxy3DPanel() {
 
   const parsedMinutes = Number(compassMinutesInput);
   const availableMinutes =
-    Number.isFinite(parsedMinutes) && parsedMinutes >= 1 ? Math.floor(parsedMinutes) : 45;
+    Number.isFinite(parsedMinutes) && parsedMinutes >= 1 ? Math.floor(parsedMinutes) : 0;
+  const moodTags = useMemo(
+    () =>
+      compassMoodTagsInput
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean),
+    [compassMoodTagsInput],
+  );
 
   const recommendedNodeId = useMemo(() => {
     if (!graph || !habits) return null;
-    const rec = recommendNextAction(
-      graph,
-      habits,
-      {
-        availableMinutes,
-        energyLevel: compassEnergy,
-        now: new Date().toISOString(),
-      },
-      { mode: 'reroll', excludeIds: compassExcludedIds },
-    );
+    const context = {
+      availableMinutes,
+      energyLevel: compassEnergy,
+      moodTags,
+      now: new Date().toISOString(),
+    };
+    const rec =
+      presentationMode === 'quick-win'
+        ? recommendNextAction(graph, habits, context, {
+            mode: 'quick-win',
+            excludeIds: compassExcludedIds,
+          })
+        : recommendNextAction(graph, habits, context, {
+            mode: 'reroll',
+            excludeIds: compassExcludedIds,
+          });
     return rec.primary?.kind === 'node' ? rec.primary.id : null;
-  }, [graph, habits, availableMinutes, compassEnergy, compassExcludedIds]);
+  }, [
+    graph,
+    habits,
+    presentationMode,
+    availableMinutes,
+    compassEnergy,
+    moodTags,
+    compassExcludedIds,
+  ]);
 
   const sceneData = useMemo(
     () =>
@@ -144,7 +169,7 @@ export function Galaxy3DPanel() {
           <option value="all">All 6 Domains</option>
           {LIFE_DOMAINS.map((domain) => (
             <option key={domain} value={domain}>
-              {domain}
+              {DOMAIN_LABELS[domain]}
             </option>
           ))}
         </select>
@@ -199,10 +224,10 @@ export function Galaxy3DPanel() {
         <div className="compass-pick" style={{ marginTop: '1rem' }}>
           <div className="ready-header" style={{ marginBottom: '0.4rem' }}>
             <span className="badge">
-              {inspectedNode.fogState} · {inspectedNode.horizon}
+              {inspectedNode.fogState} · {HORIZON_LABELS[inspectedNode.horizon]}
             </span>
             <span className="muted-note">
-              {inspectedNode.domain} · ~{inspectedNode.estimatedMinutes} min
+              {DOMAIN_LABELS[inspectedNode.domain]} · ~{inspectedNode.estimatedMinutes} min
             </span>
           </div>
           <h3 className="pick-title">{inspectedNode.title}</h3>

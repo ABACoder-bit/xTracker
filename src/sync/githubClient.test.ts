@@ -32,7 +32,13 @@ function createMockGitHubFetch(options?: {
 }): {
   fetchImpl: FetchLike;
   files: Map<string, StoredRemoteFile>;
-  calls: Array<{ method: string; url: string; body?: Record<string, unknown> }>;
+  calls: Array<{
+    method: string;
+    url: string;
+    cache?: RequestCache;
+    headers?: Record<string, string>;
+    body?: Record<string, unknown>;
+  }>;
 } {
   const owner = options?.owner ?? 'example-owner';
   const repo = options?.repo ?? 'xTracker_Data';
@@ -40,7 +46,13 @@ function createMockGitHubFetch(options?: {
   const files = new Map<string, StoredRemoteFile>(
     Object.entries(options?.initialFiles ?? {}),
   );
-  const calls: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
+  const calls: Array<{
+    method: string;
+    url: string;
+    cache?: RequestCache;
+    headers?: Record<string, string>;
+    body?: Record<string, unknown>;
+  }> = [];
   let seq = 1;
 
   const fetchImpl: FetchLike = async (input, init) => {
@@ -50,7 +62,13 @@ function createMockGitHubFetch(options?: {
       typeof init?.body === 'string'
         ? (JSON.parse(init.body) as Record<string, unknown>)
         : undefined;
-    calls.push({ method, url, body });
+    calls.push({
+      method,
+      url,
+      cache: init?.cache,
+      headers: init?.headers as Record<string, string> | undefined,
+      body,
+    });
 
     if (options?.throwNetworkError) {
       throw new TypeError('Failed to fetch');
@@ -397,6 +415,94 @@ describe('GitHubSyncClient', () => {
 
     expect(await client.listInboxFiles()).toEqual([]);
     await expect(client.readEncryptedEnvelope(GRAPH_FILE_PATH)).rejects.toMatchObject({
+      code: 'INVALID_RESPONSE',
+    });
+  });
+
+  it('uses fetch cache: no-store on GET requests without adding non-CORS headers', async () => {
+    const { key, kdf } = await initializeVaultKey(TEST_PASSPHRASE);
+    const mock = createMockGitHubFetch();
+    const client = new GitHubSyncClient({
+      repoOwner: 'example-owner',
+      repoName: 'xTracker_Data',
+      branch: 'main',
+      pat: DUMMY_PAT,
+      fetchImpl: mock.fetchImpl,
+    });
+
+    await client.verifyRepoAccess();
+    const uploaded = await client.appendInboxJson(
+      { raw: 'freshness check' },
+      key,
+      kdf,
+      'dev-cache',
+      1_700_000_003_000,
+    );
+    await client.listInboxFiles();
+    await client.deleteInboxFile(uploaded.path, uploaded.sha);
+
+    const getCalls = mock.calls.filter((c) => c.method === 'GET');
+    expect(getCalls.length).toBeGreaterThanOrEqual(2);
+    for (const call of getCalls) {
+      expect(call.cache).toBe('no-store');
+      expect(call.headers?.['Cache-Control']).toBeUndefined();
+      expect(call.headers?.Pragma).toBeUndefined();
+    }
+
+    const writeCalls = mock.calls.filter((c) => c.method === 'PUT' || c.method === 'DELETE');
+    expect(writeCalls.length).toBe(2);
+    for (const call of writeCalls) {
+      expect(call.cache).toBeUndefined();
+    }
+  });
+
+  it('handles www.github.com URLs, stale delete SHA 409 conflicts, malformed 200 JSON, and incomplete repo responses', async () => {
+    expect(parseGitHubRepoUrl('https://www.github.com/example-owner/xTracker_Data.git')).toEqual({
+      repoOwner: 'example-owner',
+      repoName: 'xTracker_Data',
+    });
+
+    const { key, kdf } = await initializeVaultKey(TEST_PASSPHRASE);
+    const mock = createMockGitHubFetch();
+    const client = new GitHubSyncClient({
+      repoOwner: 'example-owner',
+      repoName: 'xTracker_Data',
+      branch: 'main',
+      pat: DUMMY_PAT,
+      fetchImpl: mock.fetchImpl,
+    });
+
+    const uploaded = await client.appendInboxJson(
+      { raw: 'delete conflict check' },
+      key,
+      kdf,
+      'dev-del',
+      1_700_000_004_000,
+    );
+    await expect(
+      client.deleteInboxFile(uploaded.path, 'stale-sha-value'),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    const nonJsonClient = new GitHubSyncClient({
+      repoOwner: 'example-owner',
+      repoName: 'xTracker_Data',
+      branch: 'main',
+      pat: DUMMY_PAT,
+      fetchImpl: async () => new Response('not valid json {{{', { status: 200 }),
+    });
+    await expect(nonJsonClient.verifyRepoAccess()).rejects.toMatchObject({
+      code: 'INVALID_RESPONSE',
+    });
+
+    const missingOwnerClient = new GitHubSyncClient({
+      repoOwner: 'example-owner',
+      repoName: 'xTracker_Data',
+      branch: 'main',
+      pat: DUMMY_PAT,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ name: 'xTracker_Data', private: true }), { status: 200 }),
+    });
+    await expect(missingOwnerClient.verifyRepoAccess()).rejects.toMatchObject({
       code: 'INVALID_RESPONSE',
     });
   });

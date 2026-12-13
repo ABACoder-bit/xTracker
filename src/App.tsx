@@ -81,6 +81,16 @@ export function App() {
     }
   }, [vaultState, graph, syncWorkspace]);
 
+  useEffect(() => {
+    if (vaultState !== 'ready' || typeof window === 'undefined') return;
+    const handleOnline = () => {
+      // Serialized on storeMutationChain so reconnect flushes never drop behind offline mutations
+      void syncWorkspace();
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [vaultState, syncWorkspace]);
+
   const hasDirtyChanges = graphDirty || habitsDirty || queuedCount > 0;
   const shellClass =
     vaultState === 'ready' && (activeTab === 'galaxy' || activeTab === 'rituals')
