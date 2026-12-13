@@ -170,6 +170,38 @@ export function completeHabitWithTimeLog(
 }
 
 /**
+ * Records `actualMinutes` after-the-fact on a recurring habit (`actualMinutesHistory`)
+ * when the user deferred time logging during completion.
+ */
+export function logActualMinutesForHabit(
+  habitsDoc: HabitsDocument,
+  habitId: string,
+  actualMinutes: number,
+  now = habitsDoc.updatedAt,
+): HabitsDocument {
+  assertValidMinutes(actualMinutes);
+  assertValidIso(now, 'now');
+  const exists = habitsDoc.habits.some((h) => h.id === habitId);
+  if (!exists) {
+    throw new Error(`Habit "${habitId}" not found.`);
+  }
+
+  return {
+    ...habitsDoc,
+    updatedAt: now,
+    habits: habitsDoc.habits.map((habit) =>
+      habit.id === habitId
+        ? {
+            ...habit,
+            actualMinutesHistory: [...habit.actualMinutesHistory, actualMinutes],
+            updatedAt: now,
+          }
+        : habit,
+    ),
+  };
+}
+
+/**
  * Computes the mean `actualMinutes / estimatedMinutes` calibration multiplier
  * across completed nodes (optionally scoped to a single domain), clamped to `[0.5, 2.5]`.
  */

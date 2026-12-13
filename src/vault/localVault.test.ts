@@ -212,6 +212,13 @@ describe('LocalVault (IndexedDB)', () => {
       envelope,
       createdAt: '2026-12-13T00:00:03.000Z',
     });
+    await vault.saveCachedDoc({
+      kind: 'graph',
+      envelope,
+      remoteSha: 'sha-1',
+      dirty: false,
+      updatedAt: '2026-12-13T00:00:03.000Z',
+    });
 
     await vault.clearAll();
 
@@ -219,5 +226,90 @@ describe('LocalVault (IndexedDB)', () => {
     expect(await vault.getCredentials()).toBeNull();
     expect(await vault.getSettings()).toBeNull();
     expect(await vault.countQueuedCaptures()).toBe(0);
+    expect(await vault.getCachedDoc('graph')).toBeNull();
+  });
+
+  it('persists and retrieves encrypted vaultCache docs while rejecting invalid envelopes', async () => {
+    const { vault } = createTestVault('vault-cache');
+    const record = await initializeVaultKey(TEST_PASSPHRASE);
+    const envelope = await encryptJson({ nodes: [] }, record.key, record.kdf);
+
+    expect(await vault.getCachedDoc('graph')).toBeNull();
+
+    await vault.saveCachedDoc({
+      kind: 'graph',
+      envelope,
+      remoteSha: 'sha-graph-1',
+      dirty: true,
+      updatedAt: '2026-12-13T01:00:00.000Z',
+    });
+
+    const cached = await vault.getCachedDoc('graph');
+    expect(cached).toEqual({
+      kind: 'graph',
+      envelope,
+      remoteSha: 'sha-graph-1',
+      dirty: true,
+      updatedAt: '2026-12-13T01:00:00.000Z',
+    });
+
+    await expect(
+      vault.saveCachedDoc({
+        kind: 'habits',
+        envelope: { bad: true } as never,
+        dirty: false,
+        updatedAt: '2026-12-13T01:00:00.000Z',
+      }),
+    ).rejects.toThrow(/valid encrypted envelope/i);
+  });
+
+  it('upgrades an existing v1 IndexedDB database to v2 preserving existing stores', async () => {
+    const dbName = `xtracker-test-v1-upgrade-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    createdDatabases.push(dbName);
+    const record = await initializeVaultKey(TEST_PASSPHRASE);
+    const envelope = await encryptJson({ legacy: true }, record.key, record.kdf);
+
+    // Seed a legacy v1 DB directly
+    const legacyDb = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open(dbName, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        db.createObjectStore('cryptoKeys');
+        db.createObjectStore('credentials');
+        db.createObjectStore('settings');
+        const q = db.createObjectStore('offlineQueue', { keyPath: 'id' });
+        q.createIndex('by_createdAt', 'createdAt', { unique: false });
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      const tx = legacyDb.transaction(['cryptoKeys', 'offlineQueue'], 'readwrite');
+      tx.objectStore('cryptoKeys').put(record, 'primary');
+      tx.objectStore('offlineQueue').add({
+        id: 'legacy-q',
+        path: buildInboxPath('dev-legacy', 1_700_000_000_000),
+        envelope,
+        createdAt: '2026-12-13T00:00:00.000Z',
+        attempts: 0,
+      });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    legacyDb.close();
+
+    // Open with v2 LocalVault
+    const upgraded = createLocalVault(dbName);
+    openedVaults.push(upgraded);
+    expect((await upgraded.getVaultKey())?.kdf).toEqual(record.kdf);
+    expect(await upgraded.countQueuedCaptures()).toBe(1);
+    await upgraded.saveCachedDoc({
+      kind: 'graph',
+      envelope,
+      dirty: false,
+      updatedAt: '2026-12-13T01:00:00.000Z',
+    });
+    expect((await upgraded.getCachedDoc('graph'))?.envelope).toEqual(envelope);
   });
 });

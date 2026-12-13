@@ -56,3 +56,13 @@ export interface OfflineCaptureItem {
   attempts: number;
   lastError?: string;
 }
+
+export type CachedVaultDocKind = 'graph' | 'habits';
+
+export interface CachedEncryptedDoc {
+  kind: CachedVaultDocKind;
+  envelope: EncryptedEnvelope;
+  remoteSha?: string;
+  dirty: boolean;
+  updatedAt: string;
+}

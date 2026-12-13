@@ -1,9 +1,79 @@
 import { create } from 'zustand';
-import { createLocalVault, type LocalVault } from '../vault/index.ts';
+import type {
+  EnergyLevel,
+  GraphDocument,
+  GraphNode,
+  HabitsDocument,
+  LifeDomain,
+  RecommendationFeedback,
+  ScoredCandidate,
+} from '../engine/index.ts';
+import {
+  commitTriageBatch,
+  completeCompassItemAndPersist,
+  createSyncClientFromVault,
+  loadOrSyncVaultData,
+  loadPendingInboxCaptures,
+  logDeferredHabitTimeAndPersist,
+  logDeferredNodeTimeAndPersist,
+  recordCompassFeedbackAndPersist,
+  submitBrainDump,
+  type PendingInboxCapture,
+  type SubmitBrainDumpResult,
+  type TriageDecision,
+} from '../flows/index.ts';
+import type { FetchLike } from '../sync/index.ts';
+import {
+  createLocalVault,
+  type LocalVault,
+  type PresentationMode,
+} from '../vault/index.ts';
 
 export type AppStatus = 'ready' | 'syncing';
 export type VaultState = 'loading' | 'onboarding' | 'ready';
 export type OnboardingMode = 'initialized' | 'unlocked';
+export type WorkspaceTab = 'compass' | 'capture' | 'merge' | 'vault';
+
+export interface PendingHabitTimeLog {
+  habitId: string;
+  title: string;
+}
+
+function getBrowserOnlineState(): boolean {
+  return typeof globalThis.navigator?.onLine === 'boolean'
+    ? globalThis.navigator.onLine
+    : true;
+}
+
+function markAlreadyCompacted(
+  items: PendingInboxCapture[],
+  graph: GraphDocument | null,
+  habits: HabitsDocument | null,
+): PendingInboxCapture[] {
+  if (!graph && !habits) return items;
+  const compactedIds = new Set<string>();
+  for (const n of graph?.nodes ?? []) {
+    if (n.id.startsWith('node-')) compactedIds.add(n.id.slice('node-'.length));
+  }
+  for (const idea of graph?.ideaVault ?? []) {
+    if (idea.id.startsWith('idea-')) compactedIds.add(idea.id.slice('idea-'.length));
+  }
+  for (const habit of habits?.habits ?? []) {
+    if (habit.id.startsWith('habit-')) compactedIds.add(habit.id.slice('habit-'.length));
+  }
+
+  return items.map((item) =>
+    compactedIds.has(item.capture.id) ? { ...item, alreadyCompacted: true } : item,
+  );
+}
+
+let storeMutationChain: Promise<unknown> = Promise.resolve();
+
+function enqueueStoreMutation<T>(task: () => Promise<T>): Promise<T> {
+  const next = storeMutationChain.then(task, task);
+  storeMutationChain = next.catch(() => undefined);
+  return next;
+}
 
 interface AppState {
   appName: string;
@@ -14,7 +84,33 @@ interface AppState {
   queuedCount: number;
   onboardingMode: OnboardingMode | null;
   vaultError: string | null;
+  activeTab: WorkspaceTab;
+  graph: GraphDocument | null;
+  habits: HabitsDocument | null;
+  graphSha?: string;
+  habitsSha?: string;
+  graphDirty: boolean;
+  habitsDirty: boolean;
+  presentationMode: PresentationMode;
+  pendingInbox: PendingInboxCapture[];
+  syncError: string | null;
+  lastSyncedAt: string | null;
+  compassMinutesInput: string;
+  compassEnergy: EnergyLevel;
+  compassMoodTagsInput: string;
+  compassExcludedIds: string[];
+  compassRerollsUsed: number;
+  compassAcceptedId: string | null;
+  pendingHabitTimeLogs: PendingHabitTimeLog[];
   setStatus: (status: AppStatus) => void;
+  setActiveTab: (tab: WorkspaceTab) => void;
+  setPresentationMode: (mode: PresentationMode, vault?: LocalVault) => Promise<void>;
+  setCompassMinutesInput: (value: string) => void;
+  setCompassEnergy: (energy: EnergyLevel) => void;
+  setCompassMoodTagsInput: (value: string) => void;
+  setCompassAcceptedId: (id: string | null) => void;
+  excludeCompassCandidate: (id: string, isReroll: boolean) => void;
+  resetCompassSkips: () => void;
   hydrateFromVault: (vault?: LocalVault) => Promise<void>;
   markOnboarded: (info: {
     repoLabel: string;
@@ -23,11 +119,63 @@ interface AppState {
     queuedCount?: number;
   }) => void;
   resetDeviceVault: (vault?: LocalVault) => Promise<void>;
+  syncWorkspace: (options?: {
+    vault?: LocalVault;
+    isOnline?: boolean;
+    fetchImpl?: FetchLike;
+  }) => Promise<void>;
+  submitQuickCapture: (options: {
+    rawText: string;
+    suggestedDomain?: LifeDomain;
+    vault?: LocalVault;
+    isOnline?: boolean;
+    fetchImpl?: FetchLike;
+  }) => Promise<SubmitBrainDumpResult>;
+  refreshPendingInbox: (options?: {
+    vault?: LocalVault;
+    isOnline?: boolean;
+    fetchImpl?: FetchLike;
+  }) => Promise<PendingInboxCapture[]>;
+  commitSingleTriage: (options: {
+    captureItem: PendingInboxCapture;
+    decision: TriageDecision;
+    vault?: LocalVault;
+    isOnline?: boolean;
+    fetchImpl?: FetchLike;
+  }) => Promise<void>;
+  submitCompassFeedback: (options: {
+    feedback: RecommendationFeedback;
+    vault?: LocalVault;
+    isOnline?: boolean;
+    fetchImpl?: FetchLike;
+  }) => Promise<void>;
+  completeCompassCandidate: (options: {
+    candidate: ScoredCandidate;
+    actualMinutes?: number;
+    completedAt?: string;
+    vault?: LocalVault;
+    isOnline?: boolean;
+    fetchImpl?: FetchLike;
+  }) => Promise<{ newlyUnlocked: GraphNode[]; unlockedSkill?: string }>;
+  logDeferredNodeTime: (options: {
+    nodeId: string;
+    actualMinutes: number;
+    vault?: LocalVault;
+    isOnline?: boolean;
+    fetchImpl?: FetchLike;
+  }) => Promise<void>;
+  logDeferredHabitTime: (options: {
+    habitId: string;
+    actualMinutes: number;
+    vault?: LocalVault;
+    isOnline?: boolean;
+    fetchImpl?: FetchLike;
+  }) => Promise<void>;
 }
 
 export const defaultLocalVault = createLocalVault();
 
-export const useAppStore = create<AppState>((set) => ({
+export const useAppStore = create<AppState>((set, get) => ({
   appName: 'xTracker',
   status: 'ready',
   vaultState: 'loading',
@@ -36,8 +184,57 @@ export const useAppStore = create<AppState>((set) => ({
   queuedCount: 0,
   onboardingMode: null,
   vaultError: null,
+  activeTab: 'compass',
+  graph: null,
+  habits: null,
+  graphSha: undefined,
+  habitsSha: undefined,
+  graphDirty: false,
+  habitsDirty: false,
+  presentationMode: 'reroll',
+  pendingInbox: [],
+  syncError: null,
+  lastSyncedAt: null,
+  compassMinutesInput: '45',
+  compassEnergy: 'medium',
+  compassMoodTagsInput: '',
+  compassExcludedIds: [],
+  compassRerollsUsed: 0,
+  compassAcceptedId: null,
+  pendingHabitTimeLogs: [],
 
   setStatus: (status) => set({ status }),
+  setActiveTab: (activeTab) => set({ activeTab }),
+  setCompassMinutesInput: (compassMinutesInput) => set({ compassMinutesInput }),
+  setCompassEnergy: (compassEnergy) => set({ compassEnergy }),
+  setCompassMoodTagsInput: (compassMoodTagsInput) => set({ compassMoodTagsInput }),
+  setCompassAcceptedId: (compassAcceptedId) => set({ compassAcceptedId }),
+  excludeCompassCandidate: (id, isReroll) =>
+    set((state) => ({
+      compassExcludedIds: state.compassExcludedIds.includes(id)
+        ? state.compassExcludedIds
+        : [...state.compassExcludedIds, id],
+      compassRerollsUsed: isReroll
+        ? state.compassRerollsUsed + 1
+        : state.compassRerollsUsed,
+      compassAcceptedId: null,
+    })),
+  resetCompassSkips: () =>
+    set({
+      compassExcludedIds: [],
+      compassRerollsUsed: 0,
+      compassAcceptedId: null,
+    }),
+
+  setPresentationMode: async (presentationMode, vault = defaultLocalVault) => {
+    set({ presentationMode });
+    const current = await vault.getOrCreateSettings();
+    await vault.saveSettings({
+      ...current,
+      presentationMode,
+      updatedAt: new Date().toISOString(),
+    });
+  },
 
   hydrateFromVault: async (vault = defaultLocalVault) => {
     set({ vaultState: 'loading', vaultError: null });
@@ -49,12 +246,15 @@ export const useAppStore = create<AppState>((set) => ({
         vault.countQueuedCaptures(),
       ]);
 
+      const presentationMode = settings?.presentationMode ?? 'reroll';
+
       if (keyRecord && credentials) {
         set({
           vaultState: 'ready',
           repoLabel: `${credentials.repoOwner}/${credentials.repoName}`,
           deviceId: settings?.deviceId ?? null,
           queuedCount,
+          presentationMode,
           vaultError: null,
         });
       } else {
@@ -64,6 +264,7 @@ export const useAppStore = create<AppState>((set) => ({
           deviceId: settings?.deviceId ?? null,
           queuedCount,
           onboardingMode: null,
+          presentationMode,
           vaultError: null,
         });
       }
@@ -95,6 +296,366 @@ export const useAppStore = create<AppState>((set) => ({
       queuedCount: 0,
       onboardingMode: null,
       vaultError: null,
+      activeTab: 'compass',
+      graph: null,
+      habits: null,
+      graphSha: undefined,
+      habitsSha: undefined,
+      graphDirty: false,
+      habitsDirty: false,
+      presentationMode: 'reroll',
+      pendingInbox: [],
+      syncError: null,
+      lastSyncedAt: null,
+      compassMinutesInput: '45',
+      compassEnergy: 'medium',
+      compassMoodTagsInput: '',
+      compassExcludedIds: [],
+      compassRerollsUsed: 0,
+      compassAcceptedId: null,
+      pendingHabitTimeLogs: [],
     });
   },
+
+  syncWorkspace: (options) =>
+    enqueueStoreMutation(async () => {
+      const vault = options?.vault ?? defaultLocalVault;
+      const isOnline = options?.isOnline ?? getBrowserOnlineState();
+      set({ status: 'syncing', syncError: null });
+
+      try {
+        const client = await createSyncClientFromVault(vault, options?.fetchImpl);
+        const data = await loadOrSyncVaultData({ vault, client, isOnline });
+
+        let pendingInbox = get().pendingInbox;
+        let inboxWarning: string | undefined;
+        try {
+          const loaded = await loadPendingInboxCaptures({ vault, client, isOnline });
+          pendingInbox = markAlreadyCompacted(loaded, data.graph, data.habits);
+        } catch (inboxErr) {
+          inboxWarning =
+            inboxErr instanceof Error
+              ? inboxErr.message
+              : 'Unable to refresh remote inbox.';
+        }
+
+        set({
+          graph: data.graph,
+          habits: data.habits,
+          graphSha: data.graphSha,
+          habitsSha: data.habitsSha,
+          graphDirty: data.graphDirty,
+          habitsDirty: data.habitsDirty,
+          queuedCount: data.queuedCapturesCount,
+          pendingInbox,
+          lastSyncedAt: data.syncedFromRemote
+            ? new Date().toISOString()
+            : get().lastSyncedAt,
+          syncError: data.syncWarning ?? inboxWarning ?? null,
+        });
+      } catch (err) {
+        set({
+          syncError:
+            err instanceof Error ? err.message : 'Failed to sync vault workspace.',
+        });
+      } finally {
+        set({ status: 'ready' });
+      }
+    }),
+
+  submitQuickCapture: (options) =>
+    enqueueStoreMutation(async () => {
+      const vault = options.vault ?? defaultLocalVault;
+      const isOnline = options.isOnline ?? getBrowserOnlineState();
+      set({ status: 'syncing', syncError: null });
+
+      try {
+        const client = await createSyncClientFromVault(vault, options.fetchImpl);
+        const result = await submitBrainDump({
+          rawText: options.rawText,
+          suggestedDomain: options.suggestedDomain,
+          vault,
+          client,
+          isOnline,
+        });
+        const queuedCount = await vault.countQueuedCaptures();
+
+        try {
+          const refreshed = await loadPendingInboxCaptures({ vault, client, isOnline });
+          set({
+            queuedCount,
+            pendingInbox: markAlreadyCompacted(refreshed, get().graph, get().habits),
+          });
+        } catch (refreshErr) {
+          set({
+            queuedCount,
+            syncError:
+              refreshErr instanceof Error
+                ? `Capture saved, but inbox refresh failed: ${refreshErr.message}`
+                : 'Capture saved, but inbox refresh failed.',
+          });
+        }
+
+        return result;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to save capture.';
+        set({ syncError: msg });
+        throw err;
+      } finally {
+        set({ status: 'ready' });
+      }
+    }),
+
+  refreshPendingInbox: (options) =>
+    enqueueStoreMutation(async () => {
+      const vault = options?.vault ?? defaultLocalVault;
+      const isOnline = options?.isOnline ?? getBrowserOnlineState();
+      set({ status: 'syncing', syncError: null });
+      try {
+        const client = await createSyncClientFromVault(vault, options?.fetchImpl);
+        const loaded = await loadPendingInboxCaptures({ vault, client, isOnline });
+        const pendingInbox = markAlreadyCompacted(loaded, get().graph, get().habits);
+        const queuedCount = await vault.countQueuedCaptures();
+        set({ pendingInbox, queuedCount });
+        return pendingInbox;
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Failed to load inbox captures.';
+        set({ syncError: msg });
+        throw err;
+      } finally {
+        set({ status: 'ready' });
+      }
+    }),
+
+  commitSingleTriage: (options) =>
+    enqueueStoreMutation(async () => {
+      const vault = options.vault ?? defaultLocalVault;
+      const isOnline = options.isOnline ?? getBrowserOnlineState();
+      const state = get();
+      if (!state.graph || !state.habits) {
+        throw new Error('Workspace is not loaded yet.');
+      }
+
+      set({ status: 'syncing', syncError: null });
+      try {
+        const client = await createSyncClientFromVault(vault, options.fetchImpl);
+        const result = await commitTriageBatch({
+          vault,
+          client,
+          graph: state.graph,
+          habits: state.habits,
+          graphSha: state.graphSha,
+          habitsSha: state.habitsSha,
+          items: [{ captureItem: options.captureItem, decision: options.decision }],
+          isOnline,
+        });
+
+        const failedSet = new Set(result.failedCleanupPaths);
+        const pendingInbox = state.pendingInbox.flatMap((item) => {
+          if (item.path !== options.captureItem.path) return [item];
+          if (failedSet.has(item.path)) {
+            return [{ ...item, alreadyCompacted: true }];
+          }
+          return [];
+        });
+        const queuedCount = await vault.countQueuedCaptures();
+
+        set({
+          graph: result.graph,
+          habits: result.habits,
+          graphSha: result.graphSha,
+          habitsSha: result.habitsSha,
+          graphDirty: result.graphDirty,
+          habitsDirty: result.habitsDirty,
+          pendingInbox,
+          queuedCount,
+          syncError:
+            result.failedCleanupPaths.length > 0
+              ? 'Compacted into vault, but remote /inbox/ cleanup failed or is pending online sync.'
+              : null,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to commit triage.';
+        set({ syncError: msg });
+        throw err;
+      } finally {
+        set({ status: 'ready' });
+      }
+    }),
+
+  submitCompassFeedback: (options) =>
+    enqueueStoreMutation(async () => {
+      const vault = options.vault ?? defaultLocalVault;
+      const isOnline = options.isOnline ?? getBrowserOnlineState();
+      const state = get();
+      if (!state.graph || !state.habits) {
+        throw new Error('Workspace is not loaded yet.');
+      }
+
+      set({ status: 'syncing', syncError: null });
+      try {
+        const client = await createSyncClientFromVault(vault, options.fetchImpl);
+        const res = await recordCompassFeedbackAndPersist({
+          vault,
+          client,
+          graph: state.graph,
+          habits: state.habits,
+          graphSha: state.graphSha,
+          habitsSha: state.habitsSha,
+          feedback: options.feedback,
+          isOnline,
+        });
+        set({
+          graph: res.graph,
+          graphSha: res.graphSha,
+          graphDirty: res.graphDirty,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to record feedback.';
+        set({ syncError: msg });
+        throw err;
+      } finally {
+        set({ status: 'ready' });
+      }
+    }),
+
+  completeCompassCandidate: (options) =>
+    enqueueStoreMutation(async () => {
+      const vault = options.vault ?? defaultLocalVault;
+      const isOnline = options.isOnline ?? getBrowserOnlineState();
+      const state = get();
+      if (!state.graph || !state.habits) {
+        throw new Error('Workspace is not loaded yet.');
+      }
+
+      set({ status: 'syncing', syncError: null });
+      try {
+        const client = await createSyncClientFromVault(vault, options.fetchImpl);
+        const res = await completeCompassItemAndPersist({
+          vault,
+          client,
+          graph: state.graph,
+          habits: state.habits,
+          graphSha: state.graphSha,
+          habitsSha: state.habitsSha,
+          candidate: options.candidate,
+          actualMinutes: options.actualMinutes,
+          completedAt: options.completedAt ?? new Date().toISOString(),
+          isOnline,
+        });
+
+        const nextPendingHabits =
+          options.candidate.kind === 'habit' && options.actualMinutes === undefined
+            ? [
+                ...state.pendingHabitTimeLogs.filter(
+                  (h) => h.habitId !== options.candidate.id,
+                ),
+                { habitId: options.candidate.id, title: options.candidate.title },
+              ]
+            : state.pendingHabitTimeLogs.filter(
+                (h) => h.habitId !== options.candidate.id,
+              );
+
+        set({
+          graph: res.graph,
+          habits: res.habits,
+          graphSha: res.graphSha,
+          habitsSha: res.habitsSha,
+          graphDirty: res.graphDirty,
+          habitsDirty: res.habitsDirty,
+          compassAcceptedId: null,
+          pendingHabitTimeLogs: nextPendingHabits,
+        });
+        return {
+          newlyUnlocked: res.newlyUnlocked,
+          unlockedSkill: res.unlockedSkill,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to complete item.';
+        set({ syncError: msg });
+        throw err;
+      } finally {
+        set({ status: 'ready' });
+      }
+    }),
+
+  logDeferredNodeTime: (options) =>
+    enqueueStoreMutation(async () => {
+      const vault = options.vault ?? defaultLocalVault;
+      const isOnline = options.isOnline ?? getBrowserOnlineState();
+      const state = get();
+      if (!state.graph || !state.habits) {
+        throw new Error('Workspace is not loaded yet.');
+      }
+
+      set({ status: 'syncing', syncError: null });
+      try {
+        const client = await createSyncClientFromVault(vault, options.fetchImpl);
+        const res = await logDeferredNodeTimeAndPersist({
+          vault,
+          client,
+          graph: state.graph,
+          habits: state.habits,
+          graphSha: state.graphSha,
+          habitsSha: state.habitsSha,
+          nodeId: options.nodeId,
+          actualMinutes: options.actualMinutes,
+          now: new Date().toISOString(),
+          isOnline,
+        });
+        set({
+          graph: res.graph,
+          graphSha: res.graphSha,
+          graphDirty: res.graphDirty,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to log time.';
+        set({ syncError: msg });
+        throw err;
+      } finally {
+        set({ status: 'ready' });
+      }
+    }),
+
+  logDeferredHabitTime: (options) =>
+    enqueueStoreMutation(async () => {
+      const vault = options.vault ?? defaultLocalVault;
+      const isOnline = options.isOnline ?? getBrowserOnlineState();
+      const state = get();
+      if (!state.graph || !state.habits) {
+        throw new Error('Workspace is not loaded yet.');
+      }
+
+      set({ status: 'syncing', syncError: null });
+      try {
+        const client = await createSyncClientFromVault(vault, options.fetchImpl);
+        const res = await logDeferredHabitTimeAndPersist({
+          vault,
+          client,
+          graph: state.graph,
+          habits: state.habits,
+          graphSha: state.graphSha,
+          habitsSha: state.habitsSha,
+          habitId: options.habitId,
+          actualMinutes: options.actualMinutes,
+          now: new Date().toISOString(),
+          isOnline,
+        });
+        set({
+          habits: res.habits,
+          habitsSha: res.habitsSha,
+          habitsDirty: res.habitsDirty,
+          pendingHabitTimeLogs: state.pendingHabitTimeLogs.filter(
+            (h) => h.habitId !== options.habitId,
+          ),
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to log habit time.';
+        set({ syncError: msg });
+        throw err;
+      } finally {
+        set({ status: 'ready' });
+      }
+    }),
 }));

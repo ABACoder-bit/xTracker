@@ -95,6 +95,7 @@ export {
   completeHabitWithTimeLog,
   completeNodeWithTimeLog,
   computeCalibrationFactor,
+  logActualMinutesForHabit,
   logActualMinutesForNode,
 } from './timeLogging.ts';
 

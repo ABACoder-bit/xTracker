@@ -1,8 +1,11 @@
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it } from 'vitest';
+import { createEmptyGraphDocument, createEmptyHabitsDocument } from '../engine/index.ts';
+import type { FetchLike } from '../sync/index.ts';
 import {
   LocalVault,
   buildInboxPath,
+  bytesToBase64,
   createLocalVault,
   deleteLocalVaultDatabase,
   encryptJson,
@@ -34,6 +37,24 @@ afterEach(async () => {
     queuedCount: 0,
     onboardingMode: null,
     vaultError: null,
+    activeTab: 'compass',
+    graph: null,
+    habits: null,
+    graphSha: undefined,
+    habitsSha: undefined,
+    graphDirty: false,
+    habitsDirty: false,
+    presentationMode: 'reroll',
+    pendingInbox: [],
+    syncError: null,
+    lastSyncedAt: null,
+    compassMinutesInput: '45',
+    compassEnergy: 'medium',
+    compassMoodTagsInput: '',
+    compassExcludedIds: [],
+    compassRerollsUsed: 0,
+    compassAcceptedId: null,
+    pendingHabitTimeLogs: [],
   });
   while (openedVaults.length > 0) {
     openedVaults.pop()?.close();
@@ -121,5 +142,147 @@ describe('useAppStore vault lifecycle', () => {
     expect(state.vaultState).toBe('ready');
     expect(state.onboardingMode).toBe('unlocked');
     expect(state.queuedCount).toBe(3);
+  });
+
+  it('syncWorkspace preserves cached graph/habits on 401 and submitQuickCapture succeeds even if inbox refresh fails', async () => {
+    const vault = createTestVault('resilient-sync');
+    const record = await initializeVaultKey(TEST_PASSPHRASE);
+    await vault.saveVaultKey(record);
+    await vault.saveCredentials({
+      repoOwner: 'example-owner',
+      repoName: 'xTracker_Data',
+      branch: 'main',
+      pat: DUMMY_PAT,
+      updatedAt: '2026-12-13T00:00:00.000Z',
+    });
+    const now = '2026-12-13T10:00:00.000Z';
+    const graphEnv = await encryptJson(createEmptyGraphDocument(now), record.key, record.kdf);
+    const habitsEnv = await encryptJson(createEmptyHabitsDocument(now), record.key, record.kdf);
+    await vault.saveCachedDoc({ kind: 'graph', envelope: graphEnv, dirty: false, updatedAt: now });
+    await vault.saveCachedDoc({ kind: 'habits', envelope: habitsEnv, dirty: false, updatedAt: now });
+
+    const authFailFetch: FetchLike = async () =>
+      new Response(JSON.stringify({ message: 'Bad credentials' }), { status: 401 });
+
+    await useAppStore.getState().syncWorkspace({ vault, isOnline: true, fetchImpl: authFailFetch });
+    expect(useAppStore.getState().graph).not.toBeNull();
+    expect(useAppStore.getState().habits).not.toBeNull();
+    expect(useAppStore.getState().syncError).toContain('401');
+
+    // submitQuickCapture succeeds when POST/PUT succeeds even if subsequent listInboxFiles returns 429
+    const captureFetch: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'PUT') {
+        const path = decodeURIComponent(url.split('/contents/')[1]);
+        return new Response(JSON.stringify({ content: { path, sha: 'sha-cap' } }), {
+          status: 201,
+        });
+      }
+      return new Response(JSON.stringify({ message: 'Rate limited' }), { status: 429 });
+    };
+
+    const res = await useAppStore.getState().submitQuickCapture({
+      rawText: 'Capture succeeds despite refresh error',
+      vault,
+      isOnline: true,
+      fetchImpl: captureFetch,
+    });
+    expect(res.status).toBe('synced');
+    expect(useAppStore.getState().syncError).toContain('Capture saved');
+  });
+
+  it('commitSingleTriage keeps failedCleanupPaths marked alreadyCompacted and supports deferred habit time logs', async () => {
+    const vault = createTestVault('compact-and-habit');
+    const record = await initializeVaultKey(TEST_PASSPHRASE);
+    await vault.saveVaultKey(record);
+    await vault.saveCredentials({
+      repoOwner: 'example-owner',
+      repoName: 'xTracker_Data',
+      branch: 'main',
+      pat: DUMMY_PAT,
+      updatedAt: '2026-12-13T00:00:00.000Z',
+    });
+
+    const now = '2026-12-13T10:00:00.000Z';
+    useAppStore.setState({
+      graph: createEmptyGraphDocument(now),
+      habits: createEmptyHabitsDocument(now),
+      pendingInbox: [
+        {
+          source: 'remote',
+          path: 'inbox/1700000000000-dev-1-h.enc.json',
+          sha: 'sha-h',
+          capture: {
+            schemaVersion: 1,
+            id: 'cap-h1',
+            rawText: 'Morning stretch',
+            capturedAt: now,
+            deviceId: 'dev-1',
+          },
+        },
+      ],
+    });
+
+    const habitEnv = await encryptJson(createEmptyHabitsDocument(now), record.key, record.kdf);
+    void bytesToBase64(new TextEncoder().encode(JSON.stringify(habitEnv)));
+
+    // Compact offline -> remote inbox delete cannot run -> marked alreadyCompacted
+    await useAppStore.getState().commitSingleTriage({
+      captureItem: useAppStore.getState().pendingInbox[0],
+      decision: {
+        destination: 'habit',
+        title: 'Morning stretch',
+        domain: 'health_fitness',
+        targetPerWeek: 5,
+        repeatability: 'steady',
+        energyLevel: 'low',
+        estimatedMinutes: 15,
+      },
+      vault,
+      isOnline: false,
+    });
+
+    expect(useAppStore.getState().pendingInbox).toHaveLength(1);
+    expect(useAppStore.getState().pendingInbox[0].alreadyCompacted).toBe(true);
+
+    // Complete habit with "Log Time Later" -> creates pendingHabitTimeLogs -> logDeferredHabitTime clears it
+    const habit = useAppStore.getState().habits!.habits[0];
+    await useAppStore.getState().completeCompassCandidate({
+      candidate: {
+        id: habit.id,
+        kind: 'habit',
+        title: habit.title,
+        domain: habit.domain,
+        estimatedMinutes: habit.estimatedMinutes,
+        energyLevel: habit.energyLevel,
+        score: 0.8,
+        features: {
+          urgency: 0.8,
+          moodEnergyFit: 1,
+          graphUnlockValue: 0.2,
+          activeCycle: 0.5,
+          staleness: 0.1,
+        },
+        reason: 'Test',
+        habit,
+      },
+      vault,
+      isOnline: false,
+    });
+
+    expect(useAppStore.getState().pendingHabitTimeLogs).toEqual([
+      { habitId: habit.id, title: 'Morning stretch' },
+    ]);
+
+    await useAppStore.getState().logDeferredHabitTime({
+      habitId: habit.id,
+      actualMinutes: 12,
+      vault,
+      isOnline: false,
+    });
+
+    expect(useAppStore.getState().pendingHabitTimeLogs).toEqual([]);
+    expect(useAppStore.getState().habits!.habits[0].actualMinutesHistory).toEqual([12]);
   });
 });

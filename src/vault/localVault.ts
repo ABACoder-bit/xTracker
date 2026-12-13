@@ -1,6 +1,8 @@
 import { assertAesGcmKey, validateEnvelope, validateKdfParams } from './crypto.ts';
 import {
   DEFAULT_WIP_CAP_PER_DOMAIN,
+  type CachedEncryptedDoc,
+  type CachedVaultDocKind,
   type DeviceCredentials,
   type DeviceSettings,
   type OfflineCaptureItem,
@@ -8,12 +10,13 @@ import {
 } from './types.ts';
 
 export const DEFAULT_VAULT_DB_NAME = 'xtracker-vault';
-export const VAULT_DB_VERSION = 1;
+export const VAULT_DB_VERSION = 2;
 
 const STORE_CRYPTO_KEYS = 'cryptoKeys';
 const STORE_CREDENTIALS = 'credentials';
 const STORE_SETTINGS = 'settings';
 const STORE_OFFLINE_QUEUE = 'offlineQueue';
+const STORE_VAULT_CACHE = 'vaultCache';
 const INDEX_CREATED_AT = 'by_createdAt';
 
 const KEY_PRIMARY_VAULT = 'primary';
@@ -136,6 +139,9 @@ export class LocalVault {
         if (!db.objectStoreNames.contains(STORE_OFFLINE_QUEUE)) {
           const queueStore = db.createObjectStore(STORE_OFFLINE_QUEUE, { keyPath: 'id' });
           queueStore.createIndex(INDEX_CREATED_AT, 'createdAt', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(STORE_VAULT_CACHE)) {
+          db.createObjectStore(STORE_VAULT_CACHE, { keyPath: 'kind' });
         }
       };
 
@@ -393,17 +399,63 @@ export class LocalVault {
     return count;
   }
 
+  /** Saves an encrypted vault document (`graph` or `habits`) to the local offline cache. */
+  async saveCachedDoc(doc: CachedEncryptedDoc): Promise<void> {
+    if (doc.kind !== 'graph' && doc.kind !== 'habits') {
+      throw new Error(`Invalid cached document kind: "${String(doc.kind)}".`);
+    }
+    if (!validateEnvelope(doc.envelope)) {
+      throw new Error('Cached vault document must contain a valid encrypted envelope.');
+    }
+
+    const record: CachedEncryptedDoc = {
+      kind: doc.kind,
+      envelope: {
+        ...doc.envelope,
+        kdf: { ...doc.envelope.kdf },
+      },
+      dirty: Boolean(doc.dirty),
+      updatedAt: doc.updatedAt || new Date().toISOString(),
+      ...(doc.remoteSha ? { remoteSha: doc.remoteSha } : {}),
+    };
+
+    const db = await this.open();
+    const tx = db.transaction(STORE_VAULT_CACHE, 'readwrite');
+    tx.objectStore(STORE_VAULT_CACHE).put(record);
+    await transactionDone(tx);
+  }
+
+  /** Retrieves a cached encrypted vault document (`graph` or `habits`), or `null` if absent. */
+  async getCachedDoc(kind: CachedVaultDocKind): Promise<CachedEncryptedDoc | null> {
+    const db = await this.open();
+    const tx = db.transaction(STORE_VAULT_CACHE, 'readonly');
+    const result = await requestToPromise<CachedEncryptedDoc | undefined>(
+      tx.objectStore(STORE_VAULT_CACHE).get(kind) as IDBRequest<
+        CachedEncryptedDoc | undefined
+      >,
+    );
+    await transactionDone(tx);
+    return result ?? null;
+  }
+
   /** Clears all stores in a single atomic transaction (used for device reset / sign-out). */
   async clearAll(): Promise<void> {
     const db = await this.open();
     const tx = db.transaction(
-      [STORE_CRYPTO_KEYS, STORE_CREDENTIALS, STORE_SETTINGS, STORE_OFFLINE_QUEUE],
+      [
+        STORE_CRYPTO_KEYS,
+        STORE_CREDENTIALS,
+        STORE_SETTINGS,
+        STORE_OFFLINE_QUEUE,
+        STORE_VAULT_CACHE,
+      ],
       'readwrite',
     );
     tx.objectStore(STORE_CRYPTO_KEYS).clear();
     tx.objectStore(STORE_CREDENTIALS).clear();
     tx.objectStore(STORE_SETTINGS).clear();
     tx.objectStore(STORE_OFFLINE_QUEUE).clear();
+    tx.objectStore(STORE_VAULT_CACHE).clear();
     await transactionDone(tx);
   }
 }

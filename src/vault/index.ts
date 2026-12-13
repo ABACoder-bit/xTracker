@@ -7,6 +7,8 @@ export {
   PBKDF2_HASH,
   PBKDF2_ITERATIONS,
   VAULT_SALT_BYTES,
+  type CachedEncryptedDoc,
+  type CachedVaultDocKind,
   type DeviceCredentials,
   type DeviceSettings,
   type EncryptedEnvelope,
