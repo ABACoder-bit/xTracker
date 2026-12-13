@@ -1,0 +1,108 @@
+export {
+  DEFAULT_SCORING_WEIGHTS,
+  DEFAULT_WIP_CAP,
+  DEPENDENCY_MODES,
+  ENERGY_LEVELS,
+  GRAPH_SCHEMA_VERSION,
+  HABITS_SCHEMA_VERSION,
+  HABIT_REPEATABILITIES,
+  HORIZONS,
+  INBOX_CAPTURE_SCHEMA_VERSION,
+  LIFE_DOMAINS,
+  NODE_STATUSES,
+  NODE_TYPES,
+  QUALITATIVE_PRIORITIES,
+  createEmptyGraphDocument,
+  createEmptyHabitsDocument,
+  type AdaptiveScoringWeights,
+  type DependencyMode,
+  type EnergyLevel,
+  type GraphDocument,
+  type GraphNode,
+  type HabitRepeatability,
+  type HabitsDocument,
+  type Horizon,
+  type IdeaVaultItem,
+  type InboxCapturePayload,
+  type LifeDomain,
+  type NodeDependency,
+  type NodeStatus,
+  type NodeType,
+  type QualitativePriority,
+  type RecurringHabit,
+  type ThreeWeekCycle,
+  type WeightLearningStats,
+  type WipConfig,
+} from './types.ts';
+
+export {
+  SchemaValidationError,
+  UnsupportedSchemaVersionError,
+  migrateGraphDocument,
+  migrateHabitsDocument,
+  runForwardMigrations,
+} from './migrations.ts';
+
+export {
+  DependencyCycleError,
+  addDependency,
+  computeGraphUnlockValue,
+  getBlockingDependencies,
+  getFogOfWarMap,
+  getNewlyUnlockedNodes,
+  getParallelDependencies,
+  getUnlockedSkills,
+  hasSequentialCycle,
+  isNodeUnlocked,
+} from './dependencies.ts';
+
+export {
+  WipCapExceededError,
+  canActivateInitiative,
+  getActiveInitiativesForDomain,
+  getWipCapForDomain,
+  setNodeStatus,
+  swapActiveInitiative,
+  updateWipConfig,
+  validateWipCaps,
+  type WipViolation,
+} from './wip.ts';
+
+export {
+  DEFAULT_DEADLINE_GRACE_DAYS,
+  DEFAULT_LEARNING_RATE,
+  DEFAULT_MAX_REROLLS,
+  MAX_FEATURE_WEIGHT,
+  MIN_FEATURE_WEIGHT,
+  QUICK_WIN_MAX_MINUTES,
+  applyRecommendationFeedback,
+  getEligibleCandidates,
+  isHabitDue,
+  normalizeWeights,
+  rankCandidates,
+  recommendNextAction,
+  updateScoringWeights,
+  type CompassContext,
+  type EligibleItem,
+  type RecommendationFeedback,
+  type RecommendationResult,
+  type ScoredCandidate,
+  type ScoringFeatureBreakdown,
+} from './scoring.ts';
+
+export {
+  calibrateEstimatedMinutes,
+  completeHabitWithTimeLog,
+  completeNodeWithTimeLog,
+  computeCalibrationFactor,
+  logActualMinutesForNode,
+} from './timeLogging.ts';
+
+export {
+  addGraphNode,
+  addHabit,
+  addIdeaVaultItem,
+  removeHabit,
+  removeIdeaVaultItem,
+  upsertCycle,
+} from './storeOps.ts';
