@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { MergeTriagePanel } from './components/MergeTriagePanel.tsx';
 import { OnboardingScreen } from './components/OnboardingScreen.tsx';
 import { QuickCapturePanel } from './components/QuickCapturePanel.tsx';
@@ -13,6 +13,7 @@ export function App() {
   const deviceId = useAppStore((state) => state.deviceId);
   const queuedCount = useAppStore((state) => state.queuedCount);
   const onboardingMode = useAppStore((state) => state.onboardingMode);
+  const hasLlmApiKey = useAppStore((state) => state.hasLlmApiKey);
   const vaultError = useAppStore((state) => state.vaultError);
   const activeTab = useAppStore((state) => state.activeTab);
   const graph = useAppStore((state) => state.graph);
@@ -24,7 +25,49 @@ export function App() {
   const hydrateFromVault = useAppStore((state) => state.hydrateFromVault);
   const syncWorkspace = useAppStore((state) => state.syncWorkspace);
   const setActiveTab = useAppStore((state) => state.setActiveTab);
+  const updateLlmApiKey = useAppStore((state) => state.updateLlmApiKey);
   const resetDeviceVault = useAppStore((state) => state.resetDeviceVault);
+
+  const [llmKeyInput, setLlmKeyInput] = useState('');
+  const [llmKeyBusy, setLlmKeyBusy] = useState(false);
+  const [llmKeyNotice, setLlmKeyNotice] = useState<string | null>(null);
+  const [llmKeyError, setLlmKeyError] = useState<string | null>(null);
+
+  async function handleSaveLlmKey(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setLlmKeyNotice(null);
+    setLlmKeyError(null);
+    if (!llmKeyInput.trim()) return;
+    setLlmKeyBusy(true);
+    try {
+      await updateLlmApiKey(llmKeyInput);
+      setLlmKeyInput('');
+      setLlmKeyNotice('BYOK Gemini API key saved locally in IndexedDB.');
+    } catch (err) {
+      setLlmKeyError(
+        err instanceof Error ? err.message : 'Failed to save BYOK Gemini API key.',
+      );
+    } finally {
+      setLlmKeyBusy(false);
+    }
+  }
+
+  async function handleRemoveLlmKey() {
+    setLlmKeyNotice(null);
+    setLlmKeyError(null);
+    setLlmKeyBusy(true);
+    try {
+      await updateLlmApiKey('');
+      setLlmKeyInput('');
+      setLlmKeyNotice('BYOK Gemini API key removed from this device.');
+    } catch (err) {
+      setLlmKeyError(
+        err instanceof Error ? err.message : 'Failed to remove BYOK Gemini API key.',
+      );
+    } finally {
+      setLlmKeyBusy(false);
+    }
+  }
 
   useEffect(() => {
     void hydrateFromVault();
@@ -158,7 +201,57 @@ export function App() {
                     {lastSyncedAt ? new Date(lastSyncedAt).toLocaleString() : 'Local only'}
                   </dd>
                 </div>
+                <div>
+                  <dt>BYOK Gemini API Key</dt>
+                  <dd>{hasLlmApiKey ? 'Configured (device only)' : 'Not configured'}</dd>
+                </div>
               </dl>
+
+              <form className="onboarding-form" onSubmit={handleSaveLlmKey} style={{ marginBottom: '1rem' }}>
+                <div className="field">
+                  <label htmlFor="vault-llm-key">
+                    Optional BYOK Gemini API Key (stored locally in IndexedDB)
+                  </label>
+                  <input
+                    id="vault-llm-key"
+                    type="password"
+                    placeholder={hasLlmApiKey ? 'Enter new key to replace…' : 'Paste Gemini API key (optional)'}
+                    autoComplete="off"
+                    value={llmKeyInput}
+                    onChange={(e) => setLlmKeyInput(e.target.value)}
+                    disabled={llmKeyBusy}
+                  />
+                </div>
+                {llmKeyError ? (
+                  <div className="alert-error" role="alert">
+                    {llmKeyError}
+                  </div>
+                ) : null}
+                {llmKeyNotice ? (
+                  <div className="alert-success" role="status" style={{ marginBottom: 0 }}>
+                    {llmKeyNotice}
+                  </div>
+                ) : null}
+                <div className="action-row">
+                  <button
+                    type="submit"
+                    className="btn-primary"
+                    disabled={llmKeyBusy || !llmKeyInput.trim()}
+                  >
+                    {hasLlmApiKey ? 'Update Key' : 'Save Key'}
+                  </button>
+                  {hasLlmApiKey ? (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={llmKeyBusy}
+                      onClick={() => void handleRemoveLlmKey()}
+                    >
+                      Remove Key
+                    </button>
+                  ) : null}
+                </div>
+              </form>
 
               <button
                 type="button"

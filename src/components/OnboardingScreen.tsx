@@ -58,6 +58,8 @@ export function OnboardingScreen() {
         { vault: defaultLocalVault },
       );
 
+      const hasLlmApiKey = Boolean(llmApiKey.trim());
+
       setPat('');
       setPassphrase('');
       setConfirmPassphrase('');
@@ -68,6 +70,7 @@ export function OnboardingScreen() {
         deviceId: result.settings.deviceId,
         mode: result.mode,
         queuedCount: result.queuedCount,
+        hasLlmApiKey,
       });
     } catch (err) {
       setSubmitError(

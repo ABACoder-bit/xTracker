@@ -37,6 +37,7 @@ afterEach(async () => {
     queuedCount: 0,
     onboardingMode: null,
     vaultError: null,
+    hasLlmApiKey: false,
     activeTab: 'compass',
     graph: null,
     habits: null,
@@ -284,5 +285,104 @@ describe('useAppStore vault lifecycle', () => {
 
     expect(useAppStore.getState().pendingHabitTimeLogs).toEqual([]);
     expect(useAppStore.getState().habits!.habits[0].actualMinutesHistory).toEqual([12]);
+  });
+
+  it('manages BYOK LLM API key in LocalVault without exposing it in Zustand state and runs requestAiTriageSuggestion', async () => {
+    const vault = createTestVault('byok-gemini');
+    const record = await initializeVaultKey(TEST_PASSPHRASE);
+    await vault.saveVaultKey(record);
+    await vault.saveCredentials({
+      repoOwner: 'example-owner',
+      repoName: 'xTracker_Data',
+      branch: 'main',
+      pat: DUMMY_PAT,
+      updatedAt: '2026-12-13T00:00:00.000Z',
+    });
+
+    const now = '2026-12-13T10:00:00.000Z';
+    const captureItem = {
+      source: 'local_queue' as const,
+      queueId: 'q-ai-1',
+      path: 'inbox/1700000000000-dev-1-ai.enc.json',
+      capture: {
+        schemaVersion: 1,
+        id: 'cap-ai-1',
+        rawText: 'Prepare system design notes',
+        capturedAt: now,
+        deviceId: 'dev-1',
+      },
+    };
+    useAppStore.setState({
+      graph: createEmptyGraphDocument(now),
+      habits: createEmptyHabitsDocument(now),
+      hasLlmApiKey: false,
+    });
+
+    await expect(
+      useAppStore.getState().requestAiTriageSuggestion({ captureItem, vault }),
+    ).rejects.toThrow(/No BYOK Gemini API key/i);
+
+    const dummyKey = 'dummy-gemini-key-not-real';
+    await useAppStore.getState().updateLlmApiKey(dummyKey, vault);
+    expect(useAppStore.getState().hasLlmApiKey).toBe(true);
+    expect(JSON.stringify(useAppStore.getState())).not.toContain(dummyKey);
+    expect((await vault.getCredentials())?.llmApiKey).toBe(dummyKey);
+
+    const suggestion = await useAppStore.getState().requestAiTriageSuggestion({
+      captureItem,
+      vault,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        decision: {
+                          destination: 'active_orbit',
+                          title: 'Prepare system design notes',
+                          nodeType: 'task',
+                          domain: 'work_career',
+                          horizon: 'task',
+                          qualitativePriority: 'high',
+                          estimatedMinutes: 30,
+                          energyLevel: 'medium',
+                        },
+                        confidence: 'high',
+                        rationale: 'Clear career prep task.',
+                        clarifyingQuestions: [],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+    });
+
+    expect(suggestion.decision.destination).toBe('active_orbit');
+
+    await useAppStore.getState().updateLlmApiKey('', vault);
+    expect(useAppStore.getState().hasLlmApiKey).toBe(false);
+    expect((await vault.getCredentials())?.llmApiKey).toBeUndefined();
+
+    // Verify hydrateFromVault detects saved llmApiKey and resetDeviceVault clears hasLlmApiKey
+    await useAppStore.getState().updateLlmApiKey(dummyKey, vault);
+    useAppStore.setState({ hasLlmApiKey: false });
+    await useAppStore.getState().hydrateFromVault(vault);
+    expect(useAppStore.getState().hasLlmApiKey).toBe(true);
+
+    await useAppStore.getState().resetDeviceVault(vault);
+    expect(useAppStore.getState().hasLlmApiKey).toBe(false);
+    await expect(useAppStore.getState().updateLlmApiKey(dummyKey, vault)).rejects.toThrow(
+      /Connect your device vault/i,
+    );
+    await expect(
+      useAppStore.getState().requestAiTriageSuggestion({ captureItem, vault }),
+    ).rejects.toThrow(/Workspace is not loaded/i);
   });
 });

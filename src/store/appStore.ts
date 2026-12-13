@@ -1,4 +1,11 @@
 import { create } from 'zustand';
+import {
+  DEFAULT_GEMINI_MODEL,
+  createLlmClient,
+  suggestTriageWithAi,
+  type AiQaAnswer,
+  type AiTriageSuggestion,
+} from '../ai/index.ts';
 import type {
   EnergyLevel,
   GraphDocument,
@@ -83,6 +90,7 @@ interface AppState {
   deviceId: string | null;
   queuedCount: number;
   onboardingMode: OnboardingMode | null;
+  hasLlmApiKey: boolean;
   vaultError: string | null;
   activeTab: WorkspaceTab;
   graph: GraphDocument | null;
@@ -117,7 +125,15 @@ interface AppState {
     deviceId: string;
     mode: OnboardingMode;
     queuedCount?: number;
+    hasLlmApiKey?: boolean;
   }) => void;
+  updateLlmApiKey: (apiKey: string, vault?: LocalVault) => Promise<void>;
+  requestAiTriageSuggestion: (options: {
+    captureItem: PendingInboxCapture;
+    qaAnswers?: AiQaAnswer[];
+    vault?: LocalVault;
+    fetchImpl?: FetchLike;
+  }) => Promise<AiTriageSuggestion>;
   resetDeviceVault: (vault?: LocalVault) => Promise<void>;
   syncWorkspace: (options?: {
     vault?: LocalVault;
@@ -183,6 +199,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   deviceId: null,
   queuedCount: 0,
   onboardingMode: null,
+  hasLlmApiKey: false,
   vaultError: null,
   activeTab: 'compass',
   graph: null,
@@ -254,6 +271,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           repoLabel: `${credentials.repoOwner}/${credentials.repoName}`,
           deviceId: settings?.deviceId ?? null,
           queuedCount,
+          hasLlmApiKey: Boolean(credentials.llmApiKey?.trim()),
           presentationMode,
           vaultError: null,
         });
@@ -264,6 +282,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           deviceId: settings?.deviceId ?? null,
           queuedCount,
           onboardingMode: null,
+          hasLlmApiKey: false,
           presentationMode,
           vaultError: null,
         });
@@ -284,8 +303,57 @@ export const useAppStore = create<AppState>((set, get) => ({
       deviceId: info.deviceId,
       onboardingMode: info.mode,
       queuedCount: info.queuedCount ?? 0,
+      hasLlmApiKey: info.hasLlmApiKey ?? false,
       vaultError: null,
     }),
+
+  updateLlmApiKey: (apiKey, vault = defaultLocalVault) =>
+    enqueueStoreMutation(async () => {
+      const creds = await vault.getCredentials();
+      if (!creds) {
+        throw new Error('Connect your device vault before configuring an LLM API key.');
+      }
+      const trimmed = apiKey.trim();
+      const nextCreds = {
+        repoOwner: creds.repoOwner,
+        repoName: creds.repoName,
+        branch: creds.branch,
+        pat: creds.pat,
+        updatedAt: new Date().toISOString(),
+        ...(trimmed ? { llmApiKey: trimmed } : {}),
+      };
+      await vault.saveCredentials(nextCreds);
+      set({ hasLlmApiKey: Boolean(trimmed) });
+    }),
+
+  requestAiTriageSuggestion: async (options) => {
+    const vault = options.vault ?? defaultLocalVault;
+    const state = get();
+    if (!state.graph || !state.habits) {
+      throw new Error('Workspace is not loaded yet.');
+    }
+    const creds = await vault.getCredentials();
+    const apiKey = creds?.llmApiKey?.trim();
+    if (!apiKey) {
+      throw new Error('No BYOK Gemini API key is configured on this device.');
+    }
+
+    const client = createLlmClient({
+      provider: 'gemini',
+      apiKey,
+      model: DEFAULT_GEMINI_MODEL,
+      fetchImpl: options.fetchImpl,
+    });
+
+    return suggestTriageWithAi({
+      client,
+      capture: options.captureItem.capture,
+      graph: state.graph,
+      habits: state.habits,
+      presentationMode: state.presentationMode,
+      qaAnswers: options.qaAnswers,
+    });
+  },
 
   resetDeviceVault: async (vault = defaultLocalVault) => {
     await vault.clearAll();
@@ -295,6 +363,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       deviceId: null,
       queuedCount: 0,
       onboardingMode: null,
+      hasLlmApiKey: false,
       vaultError: null,
       activeTab: 'compass',
       graph: null,

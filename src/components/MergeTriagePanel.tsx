@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import type { AiQaAnswer, AiTriageSuggestion } from '../ai/index.ts';
 import {
   DEPENDENCY_MODES,
   ENERGY_LEVELS,
@@ -54,6 +55,10 @@ function MergeTriageItemForm({
   onCommitted: (msg: string) => void;
 }) {
   const commitSingleTriage = useAppStore((state) => state.commitSingleTriage);
+  const hasLlmApiKey = useAppStore((state) => state.hasLlmApiKey);
+  const requestAiTriageSuggestion = useAppStore(
+    (state) => state.requestAiTriageSuggestion,
+  );
 
   const [destination, setDestination] = useState<DestinationOption>('active_orbit');
   const [titleOverride, setTitleOverride] = useState<string | null>(null);
@@ -77,6 +82,9 @@ function MergeTriageItemForm({
   const [repeatability, setRepeatability] = useState<HabitRepeatability>('steady');
   const [tagsInput, setTagsInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiSuggestion, setAiSuggestion] = useState<AiTriageSuggestion | null>(null);
+  const [qaDrafts, setQaDrafts] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
 
   const effectiveDomain: LifeDomain =
@@ -88,16 +96,107 @@ function MergeTriageItemForm({
   const needsSwap =
     destination === 'active_orbit' && nodeType === 'initiative' && !wipStatus.allowed;
 
-  const goalNodes = graph.nodes.filter((n) => n.type === 'goal');
-  const parentCandidates = graph.nodes.filter(
-    (n) => n.type === 'goal' || n.type === 'initiative',
+  const goalNodes = graph.nodes.filter(
+    (n) => n.type === 'goal' && n.status !== 'archived',
   );
+  const parentCandidates = graph.nodes.filter(
+    (n) => (n.type === 'goal' || n.type === 'initiative') && n.status !== 'archived',
+  );
+  const formLocked = submitting || aiBusy;
 
   function handleAddDependency() {
     if (!selectedDepId) return;
     if (dependencies.some((d) => d.nodeId === selectedDepId)) return;
     setDependencies([...dependencies, { nodeId: selectedDepId, mode: selectedDepMode }]);
     setSelectedDepId('');
+  }
+
+  function applyAiSuggestion(suggestion: AiTriageSuggestion) {
+    setAiSuggestion(suggestion);
+    const { decision } = suggestion;
+    setDestination(decision.destination);
+
+    // Clear branch-specific fields first to avoid stale state when switching Route To
+    setNodeType('task');
+    setHorizon('task');
+    setPriority('normal');
+    setEstimatedMinutes('25');
+    setEnergyLevel('medium');
+    setDeadline('');
+    setSkillUnlocked('');
+    setParentId('');
+    setCycleId('');
+    setParentGoalId('');
+    setMoodTagsInput('');
+    setDependencies([]);
+    setSwapHibernateId('');
+    setTargetPerWeek('3');
+    setRepeatability('steady');
+    setTagsInput('');
+
+    if (decision.destination === 'discard') {
+      return;
+    }
+
+    setTitleOverride(decision.title);
+    setDomainOverride(decision.domain);
+
+    if (decision.destination === 'idea_vault') {
+      setTagsInput((decision.tags ?? []).join(', '));
+      return;
+    }
+
+    if (decision.destination === 'habit') {
+      setTargetPerWeek(String(decision.targetPerWeek));
+      setRepeatability(decision.repeatability);
+      setEnergyLevel(decision.energyLevel);
+      setEstimatedMinutes(String(decision.estimatedMinutes));
+      setParentGoalId(decision.parentGoalId ?? '');
+      setMoodTagsInput((decision.moodTags ?? []).join(', '));
+      return;
+    }
+
+    setNodeType(decision.nodeType);
+    setHorizon(decision.horizon);
+    setPriority(decision.qualitativePriority);
+    setEstimatedMinutes(String(decision.estimatedMinutes));
+    setEnergyLevel(decision.energyLevel);
+    setDeadline(decision.deadline ? decision.deadline.slice(0, 10) : '');
+    setSkillUnlocked(decision.skillUnlocked ?? '');
+    setParentId(decision.parentId ?? '');
+    setCycleId(decision.cycleId ?? '');
+    setMoodTagsInput((decision.moodTags ?? []).join(', '));
+    setDependencies(decision.dependencies ?? []);
+    setSwapHibernateId(decision.swapHibernateId ?? '');
+  }
+
+  async function handleRequestAiAssist(withAnswers: boolean) {
+    setError(null);
+    setAiBusy(true);
+    try {
+      const qaAnswers: AiQaAnswer[] =
+        withAnswers && aiSuggestion
+          ? aiSuggestion.clarifyingQuestions
+              .map((q) => ({
+                question: q.question,
+                answer: (qaDrafts[q.id] ?? '').trim(),
+              }))
+              .filter((qa) => qa.answer.length > 0)
+          : [];
+
+      const suggestion = await requestAiTriageSuggestion({
+        captureItem: currentItem,
+        ...(qaAnswers.length > 0 ? { qaAnswers } : {}),
+      });
+      setQaDrafts({});
+      applyAiSuggestion(suggestion);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to fetch Gemini triage suggestion.',
+      );
+    } finally {
+      setAiBusy(false);
+    }
   }
 
   async function handleRetryCleanup() {
@@ -264,13 +363,98 @@ function MergeTriageItemForm({
         </span>
       </div>
 
+      {hasLlmApiKey ? (
+        <div className="wip-banner">
+          <div className="ready-header" style={{ marginBottom: aiSuggestion ? '0.6rem' : 0 }}>
+            <span className="muted-note">Optional BYOK Gemini Triage</span>
+            <button
+              type="button"
+              className="btn-inline"
+              disabled={submitting || aiBusy}
+              onClick={() => void handleRequestAiAssist(false)}
+            >
+              {aiBusy ? 'Asking Gemini…' : 'Suggest with Gemini (BYOK)'}
+            </button>
+          </div>
+          {aiSuggestion ? (
+            <div className="ai-suggestion-box">
+              <div className="action-row" style={{ alignItems: 'center' }}>
+                <span className="badge">Confidence: {aiSuggestion.confidence}</span>
+                {aiSuggestion.wipAdjusted ? (
+                  <span className="badge">WIP Adjusted</span>
+                ) : null}
+              </div>
+              <p className="muted-note" style={{ margin: '0.45rem 0 0' }}>
+                {aiSuggestion.rationale}
+              </p>
+              {aiSuggestion.wipAdjustmentNote ? (
+                <p className="field-error" style={{ marginTop: '0.35rem' }}>
+                  {aiSuggestion.wipAdjustmentNote}
+                </p>
+              ) : null}
+              {aiSuggestion.clarifyingQuestions.length > 0 ? (
+                <div className="ai-qa-list">
+                  {aiSuggestion.clarifyingQuestions.map((q) => (
+                    <div key={q.id} className="field" style={{ marginTop: '0.55rem' }}>
+                      <label htmlFor={`qa-${q.id}`}>{q.question}</label>
+                      {q.options.length > 0 ? (
+                        <div className="preset-row">
+                          {q.options.map((opt) => (
+                            <button
+                              key={opt}
+                              type="button"
+                              className={
+                                qaDrafts[q.id] === opt ? 'btn-toggle active' : 'btn-toggle'
+                              }
+                              onClick={() =>
+                                setQaDrafts((prev) => ({ ...prev, [q.id]: opt }))
+                              }
+                            >
+                              {opt}
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                      <input
+                        id={`qa-${q.id}`}
+                        type="text"
+                        placeholder="Type or select an answer…"
+                        value={qaDrafts[q.id] ?? ''}
+                        onChange={(e) =>
+                          setQaDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))
+                        }
+                        disabled={aiBusy || submitting}
+                      />
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    className="btn-inline"
+                    style={{ marginTop: '0.55rem' }}
+                    disabled={aiBusy || submitting}
+                    onClick={() => void handleRequestAiAssist(true)}
+                  >
+                    {aiBusy ? 'Refining…' : 'Refine with Answers'}
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : (
+        <p className="muted-note" style={{ margin: 0 }}>
+          Manual triage works 100% offline. Optional BYOK Gemini assist can be added in the
+          Vault tab.
+        </p>
+      )}
+
       <div className="field">
         <label htmlFor="triage-destination">Route To</label>
         <select
           id="triage-destination"
           value={destination}
           onChange={(e) => setDestination(e.target.value as DestinationOption)}
-          disabled={submitting}
+          disabled={formLocked}
         >
           <option value="active_orbit">Active Orbit (Eligible for Compass)</option>
           <option value="hibernating">Hibernating / Backlog</option>
@@ -289,7 +473,7 @@ function MergeTriageItemForm({
               type="text"
               value={effectiveTitle}
               onChange={(e) => setTitleOverride(e.target.value)}
-              disabled={submitting}
+              disabled={formLocked}
             />
           </div>
 
@@ -298,8 +482,11 @@ function MergeTriageItemForm({
             <select
               id="triage-domain"
               value={effectiveDomain}
-              onChange={(e) => setDomainOverride(e.target.value as LifeDomain)}
-              disabled={submitting}
+              onChange={(e) => {
+                setDomainOverride(e.target.value as LifeDomain);
+                setSwapHibernateId('');
+              }}
+              disabled={formLocked}
             >
               {LIFE_DOMAINS.map((domain) => (
                 <option key={domain} value={domain}>
@@ -322,7 +509,7 @@ function MergeTriageItemForm({
                 onChange={(e) =>
                   setNodeType(e.target.value as 'goal' | 'initiative' | 'task')
                 }
-                disabled={submitting}
+                disabled={formLocked}
               >
                 <option value="task">Atomic Task</option>
                 <option value="initiative">Initiative (WIP-Capped)</option>
@@ -336,7 +523,7 @@ function MergeTriageItemForm({
                 id="triage-horizon"
                 value={horizon}
                 onChange={(e) => setHorizon(e.target.value as Horizon)}
-                disabled={submitting}
+                disabled={formLocked}
               >
                 {HORIZONS.map((h) => (
                   <option key={h} value={h}>
@@ -362,7 +549,7 @@ function MergeTriageItemForm({
                     id="triage-swap"
                     value={swapHibernateId}
                     onChange={(e) => setSwapHibernateId(e.target.value)}
-                    disabled={submitting}
+                    disabled={formLocked}
                   >
                     <option value="">Select initiative to swap out…</option>
                     {activeDomainInitiatives.map((initNode) => (
@@ -383,7 +570,7 @@ function MergeTriageItemForm({
                 id="triage-priority"
                 value={priority}
                 onChange={(e) => setPriority(e.target.value as QualitativePriority)}
-                disabled={submitting}
+                disabled={formLocked}
               >
                 {QUALITATIVE_PRIORITIES.map((p) => (
                   <option key={p} value={p}>
@@ -399,7 +586,7 @@ function MergeTriageItemForm({
                 id="triage-energy"
                 value={energyLevel}
                 onChange={(e) => setEnergyLevel(e.target.value as EnergyLevel)}
-                disabled={submitting}
+                disabled={formLocked}
               >
                 {ENERGY_LEVELS.map((lvl) => (
                   <option key={lvl} value={lvl}>
@@ -417,7 +604,7 @@ function MergeTriageItemForm({
                 min={1}
                 value={estimatedMinutes}
                 onChange={(e) => setEstimatedMinutes(e.target.value)}
-                disabled={submitting}
+                disabled={formLocked}
               />
             </div>
           </div>
@@ -429,7 +616,7 @@ function MergeTriageItemForm({
                 id="triage-parent"
                 value={parentId}
                 onChange={(e) => setParentId(e.target.value)}
-                disabled={submitting}
+                disabled={formLocked}
               >
                 <option value="">None</option>
                 {parentCandidates.map((node) => (
@@ -446,7 +633,7 @@ function MergeTriageItemForm({
                 id="triage-cycle"
                 value={cycleId}
                 onChange={(e) => setCycleId(e.target.value)}
-                disabled={submitting}
+                disabled={formLocked}
               >
                 <option value="">None</option>
                 {graph.cycles.map((cycle) => (
@@ -466,7 +653,7 @@ function MergeTriageItemForm({
                 type="date"
                 value={deadline}
                 onChange={(e) => setDeadline(e.target.value)}
-                disabled={submitting}
+                disabled={formLocked}
               />
             </div>
 
@@ -478,7 +665,7 @@ function MergeTriageItemForm({
                 placeholder="e.g., WebGL Shaders"
                 value={skillUnlocked}
                 onChange={(e) => setSkillUnlocked(e.target.value)}
-                disabled={submitting}
+                disabled={formLocked}
               />
             </div>
           </div>
@@ -491,7 +678,7 @@ function MergeTriageItemForm({
               placeholder="e.g., deep-focus, creative"
               value={moodTagsInput}
               onChange={(e) => setMoodTagsInput(e.target.value)}
-              disabled={submitting}
+              disabled={formLocked}
             />
           </div>
 
@@ -503,7 +690,7 @@ function MergeTriageItemForm({
                   id="triage-dep-node"
                   value={selectedDepId}
                   onChange={(e) => setSelectedDepId(e.target.value)}
-                  disabled={submitting}
+                  disabled={formLocked}
                 >
                   <option value="">Select prerequisite node…</option>
                   {graph.nodes.map((node) => (
@@ -516,7 +703,7 @@ function MergeTriageItemForm({
                   aria-label="Dependency mode"
                   value={selectedDepMode}
                   onChange={(e) => setSelectedDepMode(e.target.value as DependencyMode)}
-                  disabled={submitting}
+                  disabled={formLocked}
                 >
                   {DEPENDENCY_MODES.map((mode) => (
                     <option key={mode} value={mode}>
@@ -528,7 +715,7 @@ function MergeTriageItemForm({
                   type="button"
                   className="btn-inline"
                   onClick={handleAddDependency}
-                  disabled={!selectedDepId || submitting}
+                  disabled={!selectedDepId || formLocked}
                 >
                   Add
                 </button>
@@ -544,6 +731,7 @@ function MergeTriageItemForm({
                         </span>
                         <button
                           type="button"
+                          disabled={formLocked}
                           onClick={() =>
                             setDependencies(
                               dependencies.filter((d) => d.nodeId !== dep.nodeId),
@@ -573,7 +761,7 @@ function MergeTriageItemForm({
                 min={1}
                 value={targetPerWeek}
                 onChange={(e) => setTargetPerWeek(e.target.value)}
-                disabled={submitting}
+                disabled={formLocked}
               />
             </div>
             <div className="field">
@@ -582,7 +770,7 @@ function MergeTriageItemForm({
                 id="habit-repeat"
                 value={repeatability}
                 onChange={(e) => setRepeatability(e.target.value as HabitRepeatability)}
-                disabled={submitting}
+                disabled={formLocked}
               >
                 {HABIT_REPEATABILITIES.map((rep) => (
                   <option key={rep} value={rep}>
@@ -599,19 +787,35 @@ function MergeTriageItemForm({
                 min={1}
                 value={estimatedMinutes}
                 onChange={(e) => setEstimatedMinutes(e.target.value)}
-                disabled={submitting}
+                disabled={formLocked}
               />
             </div>
           </div>
 
-          <div className="grid-two">
+          <div className="grid-three">
+            <div className="field">
+              <label htmlFor="habit-energy">Energy</label>
+              <select
+                id="habit-energy"
+                value={energyLevel}
+                onChange={(e) => setEnergyLevel(e.target.value as EnergyLevel)}
+                disabled={formLocked}
+              >
+                {ENERGY_LEVELS.map((lvl) => (
+                  <option key={lvl} value={lvl}>
+                    {lvl}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <div className="field">
               <label htmlFor="habit-parent-goal">Parent Goal (optional)</label>
               <select
                 id="habit-parent-goal"
                 value={parentGoalId}
                 onChange={(e) => setParentGoalId(e.target.value)}
-                disabled={submitting}
+                disabled={formLocked}
               >
                 <option value="">None</option>
                 {goalNodes.map((goal) => (
@@ -630,7 +834,7 @@ function MergeTriageItemForm({
                 placeholder="e.g., outdoors, recharge"
                 value={moodTagsInput}
                 onChange={(e) => setMoodTagsInput(e.target.value)}
-                disabled={submitting}
+                disabled={formLocked}
               />
             </div>
           </div>
@@ -646,7 +850,7 @@ function MergeTriageItemForm({
             placeholder="e.g., 3d, side-quest"
             value={tagsInput}
             onChange={(e) => setTagsInput(e.target.value)}
-            disabled={submitting}
+            disabled={formLocked}
           />
         </div>
       ) : null}
@@ -657,7 +861,7 @@ function MergeTriageItemForm({
         </div>
       ) : null}
 
-      <button className="btn-primary" type="submit" disabled={submitting}>
+      <button className="btn-primary" type="submit" disabled={formLocked}>
         {submitting
           ? 'Compacting & Cleaning Inbox…'
           : destination === 'discard'
