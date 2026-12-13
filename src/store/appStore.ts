@@ -6,14 +6,16 @@ import {
   type AiQaAnswer,
   type AiTriageSuggestion,
 } from '../ai/index.ts';
-import type {
-  EnergyLevel,
-  GraphDocument,
-  GraphNode,
-  HabitsDocument,
-  LifeDomain,
-  RecommendationFeedback,
-  ScoredCandidate,
+import {
+  migrateGraphDocument,
+  validateWipCaps,
+  type EnergyLevel,
+  type GraphDocument,
+  type GraphNode,
+  type HabitsDocument,
+  type LifeDomain,
+  type RecommendationFeedback,
+  type ScoredCandidate,
 } from '../engine/index.ts';
 import {
   commitTriageBatch,
@@ -23,6 +25,7 @@ import {
   loadPendingInboxCaptures,
   logDeferredHabitTimeAndPersist,
   logDeferredNodeTimeAndPersist,
+  persistGraphAndHabits,
   recordCompassFeedbackAndPersist,
   submitBrainDump,
   type PendingInboxCapture,
@@ -39,7 +42,13 @@ import {
 export type AppStatus = 'ready' | 'syncing';
 export type VaultState = 'loading' | 'onboarding' | 'ready';
 export type OnboardingMode = 'initialized' | 'unlocked';
-export type WorkspaceTab = 'compass' | 'capture' | 'merge' | 'vault';
+export type WorkspaceTab =
+  | 'compass'
+  | 'galaxy'
+  | 'capture'
+  | 'merge'
+  | 'rituals'
+  | 'vault';
 
 export interface PendingHabitTimeLog {
   habitId: string;
@@ -110,8 +119,11 @@ interface AppState {
   compassRerollsUsed: number;
   compassAcceptedId: string | null;
   pendingHabitTimeLogs: PendingHabitTimeLog[];
+  galaxyFocusNodeId: string | null;
   setStatus: (status: AppStatus) => void;
   setActiveTab: (tab: WorkspaceTab) => void;
+  setGalaxyFocusNodeId: (nodeId: string | null) => void;
+  focusNodeInGalaxy: (nodeId: string) => void;
   setPresentationMode: (mode: PresentationMode, vault?: LocalVault) => Promise<void>;
   setCompassMinutesInput: (value: string) => void;
   setCompassEnergy: (energy: EnergyLevel) => void;
@@ -187,6 +199,12 @@ interface AppState {
     isOnline?: boolean;
     fetchImpl?: FetchLike;
   }) => Promise<void>;
+  mutateGraphAndPersist: (options: {
+    updater: (graph: GraphDocument, now: string) => GraphDocument;
+    vault?: LocalVault;
+    isOnline?: boolean;
+    fetchImpl?: FetchLike;
+  }) => Promise<GraphDocument>;
 }
 
 export const defaultLocalVault = createLocalVault();
@@ -219,9 +237,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   compassRerollsUsed: 0,
   compassAcceptedId: null,
   pendingHabitTimeLogs: [],
+  galaxyFocusNodeId: null,
 
   setStatus: (status) => set({ status }),
   setActiveTab: (activeTab) => set({ activeTab }),
+  setGalaxyFocusNodeId: (galaxyFocusNodeId) => set({ galaxyFocusNodeId }),
+  focusNodeInGalaxy: (nodeId) =>
+    set({ galaxyFocusNodeId: nodeId, activeTab: 'galaxy' }),
   setCompassMinutesInput: (compassMinutesInput) => set({ compassMinutesInput }),
   setCompassEnergy: (compassEnergy) => set({ compassEnergy }),
   setCompassMoodTagsInput: (compassMoodTagsInput) => set({ compassMoodTagsInput }),
@@ -383,6 +405,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       compassRerollsUsed: 0,
       compassAcceptedId: null,
       pendingHabitTimeLogs: [],
+      galaxyFocusNodeId: null,
     });
   },
 
@@ -721,6 +744,57 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Failed to log habit time.';
+        set({ syncError: msg });
+        throw err;
+      } finally {
+        set({ status: 'ready' });
+      }
+    }),
+
+  mutateGraphAndPersist: (options) =>
+    enqueueStoreMutation(async () => {
+      const vault = options.vault ?? defaultLocalVault;
+      const isOnline = options.isOnline ?? getBrowserOnlineState();
+      const state = get();
+      if (!state.graph || !state.habits) {
+        throw new Error('Workspace is not loaded yet.');
+      }
+
+      const now = new Date().toISOString();
+      const candidateGraph = options.updater(state.graph, now);
+      const validatedGraph = migrateGraphDocument(candidateGraph, now);
+      const wipViolations = validateWipCaps(validatedGraph);
+      if (wipViolations.length > 0) {
+        const v = wipViolations[0];
+        throw new Error(
+          `WIP cap (${v.cap}) exceeded in ${v.domain}; hibernate an active initiative first.`,
+        );
+      }
+
+      set({ status: 'syncing', syncError: null });
+      try {
+        const client = await createSyncClientFromVault(vault, options.fetchImpl);
+        const persisted = await persistGraphAndHabits({
+          vault,
+          client,
+          graph: validatedGraph,
+          habits: state.habits,
+          graphSha: state.graphSha,
+          habitsSha: state.habitsSha,
+          isOnline,
+          saveGraph: true,
+          saveHabits: false,
+          now,
+        });
+        set({
+          graph: validatedGraph,
+          graphSha: persisted.graphSha,
+          graphDirty: persisted.graphDirty,
+        });
+        return validatedGraph;
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Failed to update encrypted graph.';
         set({ syncError: msg });
         throw err;
       } finally {

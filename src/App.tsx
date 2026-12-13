@@ -1,7 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { Galaxy3DPanel } from './components/Galaxy3DPanel.tsx';
 import { MergeTriagePanel } from './components/MergeTriagePanel.tsx';
 import { OnboardingScreen } from './components/OnboardingScreen.tsx';
 import { QuickCapturePanel } from './components/QuickCapturePanel.tsx';
+import { RitualsPanel } from './components/RitualsPanel.tsx';
 import { WeekdayCompassPanel } from './components/WeekdayCompassPanel.tsx';
 import { useAppStore } from './store/appStore.ts';
 
@@ -80,9 +82,13 @@ export function App() {
   }, [vaultState, graph, syncWorkspace]);
 
   const hasDirtyChanges = graphDirty || habitsDirty || queuedCount > 0;
+  const shellClass =
+    vaultState === 'ready' && (activeTab === 'galaxy' || activeTab === 'rituals')
+      ? 'app-shell wide'
+      : 'app-shell';
 
   return (
-    <main className="app-shell">
+    <main className={shellClass}>
       <header className="app-header">
         <h1 className="app-title">{appName}</h1>
         <p className="app-subtitle">3D Life-Graph &amp; Task Compass</p>
@@ -129,13 +135,20 @@ export function App() {
 
       {vaultState === 'ready' ? (
         <>
-          <nav className="tab-bar" aria-label="Primary daily flows">
+          <nav className="tab-bar six-tabs" aria-label="Primary daily flows">
             <button
               type="button"
               className={activeTab === 'compass' ? 'tab-btn active' : 'tab-btn'}
               onClick={() => setActiveTab('compass')}
             >
               Compass
+            </button>
+            <button
+              type="button"
+              className={activeTab === 'galaxy' ? 'tab-btn active' : 'tab-btn'}
+              onClick={() => setActiveTab('galaxy')}
+            >
+              Galaxy 3D
             </button>
             <button
               type="button"
@@ -153,6 +166,13 @@ export function App() {
             </button>
             <button
               type="button"
+              className={activeTab === 'rituals' ? 'tab-btn active' : 'tab-btn'}
+              onClick={() => setActiveTab('rituals')}
+            >
+              Rituals
+            </button>
+            <button
+              type="button"
               className={activeTab === 'vault' ? 'tab-btn active' : 'tab-btn'}
               onClick={() => setActiveTab('vault')}
             >
@@ -161,8 +181,10 @@ export function App() {
           </nav>
 
           {activeTab === 'compass' ? <WeekdayCompassPanel /> : null}
+          {activeTab === 'galaxy' ? <Galaxy3DPanel /> : null}
           {activeTab === 'capture' ? <QuickCapturePanel /> : null}
           {activeTab === 'merge' ? <MergeTriagePanel /> : null}
+          {activeTab === 'rituals' ? <RitualsPanel /> : null}
           {activeTab === 'vault' ? (
             <section className="card vault-ready-card" aria-label="Vault Connected">
               <div className="ready-header">
@@ -207,7 +229,11 @@ export function App() {
                 </div>
               </dl>
 
-              <form className="onboarding-form" onSubmit={handleSaveLlmKey} style={{ marginBottom: '1rem' }}>
+              <form
+                className="onboarding-form"
+                onSubmit={handleSaveLlmKey}
+                style={{ marginBottom: '1rem' }}
+              >
                 <div className="field">
                   <label htmlFor="vault-llm-key">
                     Optional BYOK Gemini API Key (stored locally in IndexedDB)
@@ -215,7 +241,11 @@ export function App() {
                   <input
                     id="vault-llm-key"
                     type="password"
-                    placeholder={hasLlmApiKey ? 'Enter new key to replace…' : 'Paste Gemini API key (optional)'}
+                    placeholder={
+                      hasLlmApiKey
+                        ? 'Enter new key to replace…'
+                        : 'Paste Gemini API key (optional)'
+                    }
                     autoComplete="off"
                     value={llmKeyInput}
                     onChange={(e) => setLlmKeyInput(e.target.value)}

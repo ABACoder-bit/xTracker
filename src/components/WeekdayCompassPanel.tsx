@@ -34,6 +34,7 @@ export function WeekdayCompassPanel() {
   );
   const logDeferredNodeTime = useAppStore((state) => state.logDeferredNodeTime);
   const logDeferredHabitTime = useAppStore((state) => state.logDeferredHabitTime);
+  const focusNodeInGalaxy = useAppStore((state) => state.focusNodeInGalaxy);
   const setActiveTab = useAppStore((state) => state.setActiveTab);
 
   const [completingCandidate, setCompletingCandidate] =
@@ -262,6 +263,16 @@ export function WeekdayCompassPanel() {
           >
             Mark Done
           </button>
+          {candidate.kind === 'node' ? (
+            <button
+              type="button"
+              className="btn-inline"
+              disabled={busy}
+              onClick={() => focusNodeInGalaxy(candidate.id)}
+            >
+              View in 3D Galaxy
+            </button>
+          ) : null}
           {presentationMode === 'reroll' &&
           recommendation?.mode === 'reroll' &&
           recommendation.rerollsRemaining > 0 ? (

@@ -56,6 +56,7 @@ afterEach(async () => {
     compassRerollsUsed: 0,
     compassAcceptedId: null,
     pendingHabitTimeLogs: [],
+    galaxyFocusNodeId: null,
   });
   while (openedVaults.length > 0) {
     openedVaults.pop()?.close();
@@ -384,5 +385,119 @@ describe('useAppStore vault lifecycle', () => {
     await expect(
       useAppStore.getState().requestAiTriageSuggestion({ captureItem, vault }),
     ).rejects.toThrow(/Workspace is not loaded/i);
+  });
+
+  it('supports focusNodeInGalaxy and encrypted mutateGraphAndPersist (offline & synced)', async () => {
+    const vault = createTestVault('galaxy-ritual-store');
+    const record = await initializeVaultKey(TEST_PASSPHRASE);
+    await vault.saveVaultKey(record);
+    await vault.saveCredentials({
+      repoOwner: 'example-owner',
+      repoName: 'xTracker_Data',
+      branch: 'main',
+      pat: DUMMY_PAT,
+      updatedAt: '2026-12-13T00:00:00.000Z',
+    });
+
+    const now = '2026-12-13T10:00:00.000Z';
+    useAppStore.setState({
+      graph: createEmptyGraphDocument(now),
+      habits: createEmptyHabitsDocument(now),
+    });
+
+    useAppStore.getState().focusNodeInGalaxy('node-focus-1');
+    expect(useAppStore.getState().activeTab).toBe('galaxy');
+    expect(useAppStore.getState().galaxyFocusNodeId).toBe('node-focus-1');
+
+    // Offline mutation marks graphDirty and caches encrypted envelope
+    await useAppStore.getState().mutateGraphAndPersist({
+      vault,
+      isOnline: false,
+      updater: (g, ts) => ({
+        ...g,
+        updatedAt: ts,
+        cycles: [
+          {
+            id: 'c-1',
+            quarterLabel: '2027-Q1',
+            indexInQuarter: 1,
+            title: 'Cycle 1',
+            startDate: '2027-01-04T00:00:00.000Z',
+            endDate: '2027-01-24T23:59:59.999Z',
+            status: 'active',
+            goalIds: [],
+          },
+        ],
+      }),
+    });
+
+    expect(useAppStore.getState().graphDirty).toBe(true);
+    expect(useAppStore.getState().graph?.cycles).toHaveLength(1);
+    expect((await vault.getCachedDoc('graph'))?.dirty).toBe(true);
+
+    // Online mutation writes to GitHub and clears graphDirty
+    await useAppStore.getState().mutateGraphAndPersist({
+      vault,
+      isOnline: true,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({ content: { path: 'graph.enc.json', sha: 'sha-ritual-1' } }),
+          { status: 201 },
+        ),
+      updater: (g, ts) => ({ ...g, updatedAt: ts }),
+    });
+
+    expect(useAppStore.getState().graphDirty).toBe(false);
+    expect(useAppStore.getState().graphSha).toBe('sha-ritual-1');
+
+    // Rejects WIP cap violation before persisting or setting global syncError
+    await expect(
+      useAppStore.getState().mutateGraphAndPersist({
+        vault,
+        isOnline: false,
+        updater: (g, ts) => ({
+          ...g,
+          updatedAt: ts,
+          wipConfig: { defaultCap: 1, domainOverrides: {} },
+          nodes: [
+            {
+              id: 'i1',
+              title: 'I1',
+              description: '',
+              type: 'initiative',
+              domain: 'work_career',
+              status: 'active_orbit',
+              horizon: 'cycle',
+              qualitativePriority: 'high',
+              estimatedMinutes: 60,
+              energyLevel: 'medium',
+              moodTags: [],
+              dependencies: [],
+              createdAt: ts,
+              updatedAt: ts,
+              lastTouchedAt: ts,
+            },
+            {
+              id: 'i2',
+              title: 'I2',
+              description: '',
+              type: 'initiative',
+              domain: 'work_career',
+              status: 'active_orbit',
+              horizon: 'cycle',
+              qualitativePriority: 'high',
+              estimatedMinutes: 60,
+              energyLevel: 'medium',
+              moodTags: [],
+              dependencies: [],
+              createdAt: ts,
+              updatedAt: ts,
+              lastTouchedAt: ts,
+            },
+          ],
+        }),
+      }),
+    ).rejects.toThrow(/WIP cap/i);
+    expect(useAppStore.getState().syncError).toBeNull();
   });
 });
