@@ -598,3 +598,45 @@ body {
   border: 1px solid #1e293b;
   line-height: 1.45;
 }
+
+.weights-panel {
+  margin-top: 1.25rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid #1e293b;
+}
+
+.weights-body {
+  margin-top: 0.75rem;
+  padding: 0.9rem;
+  border-radius: 0.65rem;
+  background-color: #0b1020;
+  border: 1px solid #1e293b;
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+}
+
+.weights-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.weight-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.weight-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.84rem;
+  color: #cbd5e1;
+}
+
+.weight-row input[type='range'] {
+  width: 100%;
+  accent-color: #38bdf8;
+}

@@ -1,14 +1,30 @@
 import { useMemo, useState } from 'react';
 import {
   DEFAULT_MAX_REROLLS,
+  DEFAULT_SCORING_WEIGHTS,
   ENERGY_LEVELS,
+  MAX_FEATURE_WEIGHT,
+  MIN_FEATURE_WEIGHT,
+  normalizeWeights,
   recommendNextAction,
+  type AdaptiveScoringWeights,
   type EnergyLevel,
   type ScoredCandidate,
 } from '../engine/index.ts';
 import { useAppStore } from '../store/appStore.ts';
 
 const TIME_PRESETS = [15, 30, 45, 60, 90] as const;
+
+const WEIGHT_FIELDS: ReadonlyArray<{
+  key: keyof AdaptiveScoringWeights;
+  label: string;
+}> = [
+  { key: 'urgency', label: 'Urgency' },
+  { key: 'moodEnergyFit', label: 'Mood / Energy Fit' },
+  { key: 'graphUnlockValue', label: 'Graph Unlock Value' },
+  { key: 'activeCycle', label: 'Active Cycle' },
+  { key: 'staleness', label: 'Staleness' },
+];
 
 export function WeekdayCompassPanel() {
   const graph = useAppStore((state) => state.graph);
@@ -36,6 +52,7 @@ export function WeekdayCompassPanel() {
   const logDeferredHabitTime = useAppStore((state) => state.logDeferredHabitTime);
   const focusNodeInGalaxy = useAppStore((state) => state.focusNodeInGalaxy);
   const setActiveTab = useAppStore((state) => state.setActiveTab);
+  const mutateGraphAndPersist = useAppStore((state) => state.mutateGraphAndPersist);
 
   const [completingCandidate, setCompletingCandidate] =
     useState<ScoredCandidate | null>(null);
@@ -43,6 +60,7 @@ export function WeekdayCompassPanel() {
   const [deferredMinutesById, setDeferredMinutesById] = useState<Record<string, string>>(
     {},
   );
+  const [weightDraft, setWeightDraft] = useState<AdaptiveScoringWeights | null>(null);
   const [busy, setBusy] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -104,6 +122,53 @@ export function WeekdayCompassPanel() {
   );
   const hasDeferredLogs =
     unloggedCompletedNodes.length > 0 || pendingHabitTimeLogs.length > 0;
+  const activeWeightDraft = weightDraft ?? graph.scoringWeights;
+  const normalizedPreview = normalizeWeights(activeWeightDraft);
+  const minWeightPct = Math.round(MIN_FEATURE_WEIGHT * 100);
+  const maxWeightPct = Math.round(MAX_FEATURE_WEIGHT * 100);
+
+  async function handleSaveWeights() {
+    setError(null);
+    setBanner(null);
+    setBusy(true);
+    try {
+      const nextWeights = normalizeWeights(activeWeightDraft);
+      await mutateGraphAndPersist({
+        updater: (g, now) => ({
+          ...g,
+          updatedAt: now,
+          scoringWeights: nextWeights,
+        }),
+      });
+      setWeightDraft(null);
+      setBanner('Saved custom Compass scoring weights.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save scoring weights.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResetDefaultWeights() {
+    setError(null);
+    setBanner(null);
+    setBusy(true);
+    try {
+      await mutateGraphAndPersist({
+        updater: (g, now) => ({
+          ...g,
+          updatedAt: now,
+          scoringWeights: { ...DEFAULT_SCORING_WEIGHTS },
+        }),
+      });
+      setWeightDraft(null);
+      setBanner('Reset Compass scoring weights to defaults.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to reset scoring weights.');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function handleAccept(
     candidate: ScoredCandidate,
@@ -550,6 +615,67 @@ export function WeekdayCompassPanel() {
           })}
         </div>
       ) : null}
+
+      <details className="field-help weights-panel">
+        <summary>Scoring Weights &amp; Adaptive Learning</summary>
+        <div className="weights-body">
+          <p className="muted-note" style={{ margin: 0 }}>
+            Online learning: {graph.learningStats.acceptCount} accept(s) ·{' '}
+            {graph.learningStats.skipCount} skip(s) · {graph.learningStats.rerollCount}{' '}
+            reroll(s). Weights auto-normalize to 100%.
+          </p>
+          <div className="weights-grid">
+            {WEIGHT_FIELDS.map(({ key, label }) => {
+              const rawPct = Math.round(activeWeightDraft[key] * 100);
+              const normalizedPct = Math.round(normalizedPreview[key] * 100);
+              return (
+                <div key={key} className="weight-row">
+                  <div className="weight-header">
+                    <label htmlFor={`weight-${key}`}>{label}</label>
+                    <span className="muted-note">
+                      {normalizedPct}%{weightDraft ? ` (raw ${rawPct}%)` : ''}
+                    </span>
+                  </div>
+                  <input
+                    id={`weight-${key}`}
+                    type="range"
+                    min={minWeightPct}
+                    max={maxWeightPct}
+                    step={1}
+                    value={Math.min(maxWeightPct, Math.max(minWeightPct, rawPct))}
+                    disabled={busy}
+                    onChange={(e) => {
+                      const nextVal = Number(e.target.value) / 100;
+                      setWeightDraft({
+                        ...activeWeightDraft,
+                        [key]: nextVal,
+                      });
+                    }}
+                  />
+                </div>
+              );
+            })}
+          </div>
+          <div className="action-row">
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={busy || !weightDraft}
+              onClick={() => void handleSaveWeights()}
+            >
+              Save Weights
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={busy}
+              onClick={() => void handleResetDefaultWeights()}
+            >
+              Reset Defaults
+            </button>
+          </div>
+        </div>
+      </details>
     </section>
   );
 }

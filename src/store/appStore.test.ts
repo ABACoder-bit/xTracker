@@ -1,12 +1,21 @@
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createEmptyGraphDocument, createEmptyHabitsDocument } from '../engine/index.ts';
+import {
+  DEFAULT_SCORING_WEIGHTS,
+  MAX_FEATURE_WEIGHT,
+  MIN_FEATURE_WEIGHT,
+  createEmptyGraphDocument,
+  createEmptyHabitsDocument,
+  normalizeWeights,
+} from '../engine/index.ts';
 import type { FetchLike } from '../sync/index.ts';
 import {
   LocalVault,
+  base64ToBytes,
   buildInboxPath,
   bytesToBase64,
   createLocalVault,
+  decryptJson,
   deleteLocalVaultDatabase,
   encryptJson,
   initializeVaultKey,
@@ -45,6 +54,7 @@ afterEach(async () => {
     habitsSha: undefined,
     graphDirty: false,
     habitsDirty: false,
+    syncConflictDocs: [],
     presentationMode: 'reroll',
     pendingInbox: [],
     syncError: null,
@@ -499,5 +509,259 @@ describe('useAppStore vault lifecycle', () => {
       }),
     ).rejects.toThrow(/WIP cap/i);
     expect(useAppStore.getState().syncError).toBeNull();
+  });
+
+  it('persists customized normalized scoring weights and resets to defaults', async () => {
+    const vault = createTestVault('custom-weights');
+    const record = await initializeVaultKey(TEST_PASSPHRASE);
+    await vault.saveVaultKey(record);
+    await vault.saveCredentials({
+      repoOwner: 'example-owner',
+      repoName: 'xTracker_Data',
+      branch: 'main',
+      pat: DUMMY_PAT,
+      updatedAt: '2026-12-13T00:00:00.000Z',
+    });
+
+    const now = '2026-12-13T10:00:00.000Z';
+    useAppStore.setState({
+      graph: createEmptyGraphDocument(now),
+      habits: createEmptyHabitsDocument(now),
+    });
+
+    const customNormalized = normalizeWeights({
+      urgency: 0.6,
+      moodEnergyFit: 0.2,
+      graphUnlockValue: 0.2,
+      activeCycle: 0.05,
+      staleness: 0.05,
+    });
+
+    await useAppStore.getState().mutateGraphAndPersist({
+      vault,
+      isOnline: false,
+      updater: (g, ts) => ({
+        ...g,
+        updatedAt: ts,
+        scoringWeights: customNormalized,
+      }),
+    });
+
+    const savedWeights = useAppStore.getState().graph!.scoringWeights;
+    const sum = Object.values(savedWeights).reduce((acc, v) => acc + v, 0);
+    expect(sum).toBeCloseTo(1, 10);
+    for (const v of Object.values(savedWeights)) {
+      expect(v).toBeGreaterThanOrEqual(MIN_FEATURE_WEIGHT - 1e-12);
+      expect(v).toBeLessThanOrEqual(MAX_FEATURE_WEIGHT + 1e-12);
+    }
+    expect(savedWeights.urgency).toBeGreaterThan(DEFAULT_SCORING_WEIGHTS.urgency);
+
+    await useAppStore.getState().mutateGraphAndPersist({
+      vault,
+      isOnline: false,
+      updater: (g, ts) => ({
+        ...g,
+        updatedAt: ts,
+        scoringWeights: { ...DEFAULT_SCORING_WEIGHTS },
+      }),
+    });
+    expect(useAppStore.getState().graph!.scoringWeights).toEqual(DEFAULT_SCORING_WEIGHTS);
+  });
+
+  it('detects 409 CONFLICT during offline dirty sync and resolves via keep_remote or keep_local without losing vault/inbox', async () => {
+    const vault = createTestVault('conflict-recovery');
+    const record = await initializeVaultKey(TEST_PASSPHRASE);
+    await vault.saveVaultKey(record);
+    await vault.saveCredentials({
+      repoOwner: 'example-owner',
+      repoName: 'xTracker_Data',
+      branch: 'main',
+      pat: DUMMY_PAT,
+      updatedAt: '2026-12-13T00:00:00.000Z',
+    });
+
+    const t0 = '2026-12-13T10:00:00.000Z';
+    const remoteDoc = {
+      ...createEmptyGraphDocument(t0),
+      cycles: [
+        {
+          id: 'remote-cycle-1',
+          quarterLabel: '2026-Q4',
+          indexInQuarter: 1 as const,
+          title: 'Remote Cycle From Device B',
+          startDate: '2026-12-14T00:00:00.000Z',
+          endDate: '2027-01-03T23:59:59.000Z',
+          status: 'active' as const,
+          goalIds: [],
+        },
+      ],
+    };
+    const remoteFiles = new Map<string, { sha: string; contentBase64: string }>([
+      [
+        'graph.enc.json',
+        {
+          sha: 'remote-sha-2',
+          contentBase64: bytesToBase64(
+            new TextEncoder().encode(
+              JSON.stringify(await encryptJson(remoteDoc, record.key, record.kdf)),
+            ),
+          ),
+        },
+      ],
+    ]);
+    let shaSeq = 3;
+
+    const fetchImpl: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const path = decodeURIComponent(url.split('/contents/')[1]?.split('?')[0] ?? '');
+
+      if (method === 'GET' && path === 'inbox') {
+        const entries = Array.from(remoteFiles.entries())
+          .filter(([p]) => p.startsWith('inbox/'))
+          .map(([p, f]) => ({
+            type: 'file',
+            name: p.slice('inbox/'.length),
+            path: p,
+            sha: f.sha,
+            size: f.contentBase64.length,
+          }));
+        if (entries.length === 0) {
+          return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 });
+        }
+        return new Response(JSON.stringify(entries), { status: 200 });
+      }
+      if (method === 'GET') {
+        const entry = remoteFiles.get(path);
+        if (!entry) {
+          return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 });
+        }
+        return new Response(
+          JSON.stringify({
+            type: 'file',
+            name: path.split('/').pop(),
+            path,
+            sha: entry.sha,
+            encoding: 'base64',
+            content: entry.contentBase64,
+          }),
+          { status: 200 },
+        );
+      }
+      if (method === 'PUT') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          content?: string;
+          sha?: string;
+        };
+        const existing = remoteFiles.get(path);
+        if (existing && body.sha !== existing.sha) {
+          return new Response(JSON.stringify({ message: 'SHA conflict' }), { status: 409 });
+        }
+        const nextSha = `remote-sha-${shaSeq++}`;
+        remoteFiles.set(path, { sha: nextSha, contentBase64: body.content ?? '' });
+        return new Response(JSON.stringify({ content: { path, sha: nextSha } }), {
+          status: 201,
+        });
+      }
+      return new Response(JSON.stringify({ message: 'Unhandled' }), { status: 404 });
+    };
+
+    // Device A has stale graphSha 'remote-sha-1' and makes an offline mutation
+    const localDoc = {
+      ...createEmptyGraphDocument(t0),
+      cycles: [
+        {
+          id: 'local-cycle-1',
+          quarterLabel: '2026-Q4',
+          indexInQuarter: 1 as const,
+          title: 'Local Offline Cycle From Device A',
+          startDate: '2026-12-14T00:00:00.000Z',
+          endDate: '2027-01-03T23:59:59.000Z',
+          status: 'active' as const,
+          goalIds: [],
+        },
+      ],
+    };
+    const localEnv = await encryptJson(localDoc, record.key, record.kdf);
+    await vault.saveCachedDoc({
+      kind: 'graph',
+      envelope: localEnv,
+      remoteSha: 'remote-sha-1',
+      dirty: true,
+      updatedAt: t0,
+    });
+
+    // Queue an offline capture to verify conflict resolution preserves /inbox/ queue
+    const capEnv = await encryptJson(
+      {
+        schemaVersion: 1,
+        id: 'cap-keep',
+        rawText: 'Queued capture during conflict',
+        capturedAt: t0,
+        deviceId: 'dev-1',
+      },
+      record.key,
+      record.kdf,
+    );
+    await vault.enqueueCapture({
+      id: 'q-conflict-1',
+      path: buildInboxPath('dev-1', 1_700_000_000_001),
+      envelope: capEnv,
+      createdAt: t0,
+    });
+
+    await useAppStore.getState().hydrateFromVault(vault);
+    await useAppStore.getState().syncWorkspace({ vault, isOnline: true, fetchImpl });
+
+    expect(useAppStore.getState().syncConflictDocs).toEqual(['graph']);
+    expect(useAppStore.getState().graphDirty).toBe(true);
+    expect(useAppStore.getState().syncError).toMatch(/conflict/i);
+    // Offline capture flushed safely to /inbox/ without being lost
+    expect(useAppStore.getState().queuedCount).toBe(0);
+    expect(useAppStore.getState().pendingInbox).toHaveLength(1);
+
+    // Strategy 1: keep_remote pulls Device B's state and clears conflict + dirty flag
+    await useAppStore.getState().resolveSyncConflict({
+      strategy: 'keep_remote',
+      vault,
+      fetchImpl,
+    });
+    expect(useAppStore.getState().syncConflictDocs).toEqual([]);
+    expect(useAppStore.getState().graphDirty).toBe(false);
+    expect(useAppStore.getState().graph?.cycles[0].title).toBe('Remote Cycle From Device B');
+    expect((await vault.getCredentials())?.pat).toBe(DUMMY_PAT);
+
+    // Recreate conflict and verify Strategy 2: keep_local force-pushes with fresh IV & latest SHA
+    await vault.saveCachedDoc({
+      kind: 'graph',
+      envelope: localEnv,
+      remoteSha: 'stale-sha',
+      dirty: true,
+      updatedAt: t0,
+    });
+    await useAppStore.getState().syncWorkspace({ vault, isOnline: true, fetchImpl });
+    expect(useAppStore.getState().syncConflictDocs).toEqual(['graph']);
+
+    await useAppStore.getState().resolveSyncConflict({
+      strategy: 'keep_local',
+      vault,
+      fetchImpl,
+    });
+    expect(useAppStore.getState().syncConflictDocs).toEqual([]);
+    expect(useAppStore.getState().graphDirty).toBe(false);
+    expect(useAppStore.getState().graph?.cycles[0].title).toBe(
+      'Local Offline Cycle From Device A',
+    );
+
+    const pushedRaw = new TextDecoder().decode(
+      base64ToBytes(remoteFiles.get('graph.enc.json')!.contentBase64),
+    );
+    const pushedEnv = JSON.parse(pushedRaw) as { iv: string };
+    expect(pushedEnv.iv).not.toBe(localEnv.iv);
+    const decryptedPushed = await decryptJson<typeof localDoc>(
+      JSON.parse(pushedRaw),
+      record.key,
+    );
+    expect(decryptedPushed.cycles[0].title).toBe('Local Offline Cycle From Device A');
   });
 });

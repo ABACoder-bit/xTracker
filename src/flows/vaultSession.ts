@@ -20,6 +20,8 @@ import {
   type LocalVault,
 } from '../vault/index.ts';
 
+export type VaultConflictDoc = 'graph' | 'habits';
+
 export interface LoadedVaultData {
   graph: GraphDocument;
   habits: HabitsDocument;
@@ -27,6 +29,7 @@ export interface LoadedVaultData {
   habitsSha?: string;
   graphDirty: boolean;
   habitsDirty: boolean;
+  conflictDocs: VaultConflictDoc[];
   syncedFromRemote: boolean;
   syncWarning?: string;
   queuedCapturesCount: number;
@@ -205,6 +208,7 @@ export async function loadOrSyncVaultData(options: {
   let habitsSha = cachedHabitsDoc?.remoteSha;
   let graphDirty = cachedGraphDoc?.dirty ?? false;
   let habitsDirty = cachedHabitsDoc?.dirty ?? false;
+  const conflictDocs: VaultConflictDoc[] = [];
   let syncedFromRemote = false;
   let syncWarning: string | undefined;
   let inboxPendingCount = 0;
@@ -214,19 +218,27 @@ export async function loadOrSyncVaultData(options: {
       await flushOfflineQueue(options.vault, options.client);
 
       if (graphDirty && cachedGraphDoc) {
-        const res = await options.client.writeGraphEnvelope(
-          cachedGraphDoc.envelope,
-          graphSha,
-        );
-        graphSha = res.sha;
-        graphDirty = false;
-        await options.vault.saveCachedDoc({
-          kind: 'graph',
-          envelope: cachedGraphDoc.envelope,
-          remoteSha: graphSha,
-          dirty: false,
-          updatedAt: now,
-        });
+        try {
+          const res = await options.client.writeGraphEnvelope(
+            cachedGraphDoc.envelope,
+            graphSha,
+          );
+          graphSha = res.sha;
+          graphDirty = false;
+          await options.vault.saveCachedDoc({
+            kind: 'graph',
+            envelope: cachedGraphDoc.envelope,
+            remoteSha: graphSha,
+            dirty: false,
+            updatedAt: now,
+          });
+        } catch (err) {
+          if (err instanceof GitHubSyncError && err.code === 'CONFLICT') {
+            conflictDocs.push('graph');
+          } else {
+            throw err;
+          }
+        }
       } else {
         const remoteGraph = await options.client.readEncryptedEnvelope(GRAPH_FILE_PATH);
         if (remoteGraph) {
@@ -245,19 +257,27 @@ export async function loadOrSyncVaultData(options: {
       }
 
       if (habitsDirty && cachedHabitsDoc) {
-        const res = await options.client.writeHabitsEnvelope(
-          cachedHabitsDoc.envelope,
-          habitsSha,
-        );
-        habitsSha = res.sha;
-        habitsDirty = false;
-        await options.vault.saveCachedDoc({
-          kind: 'habits',
-          envelope: cachedHabitsDoc.envelope,
-          remoteSha: habitsSha,
-          dirty: false,
-          updatedAt: now,
-        });
+        try {
+          const res = await options.client.writeHabitsEnvelope(
+            cachedHabitsDoc.envelope,
+            habitsSha,
+          );
+          habitsSha = res.sha;
+          habitsDirty = false;
+          await options.vault.saveCachedDoc({
+            kind: 'habits',
+            envelope: cachedHabitsDoc.envelope,
+            remoteSha: habitsSha,
+            dirty: false,
+            updatedAt: now,
+          });
+        } catch (err) {
+          if (err instanceof GitHubSyncError && err.code === 'CONFLICT') {
+            conflictDocs.push('habits');
+          } else {
+            throw err;
+          }
+        }
       } else {
         const remoteHabits = await options.client.readEncryptedEnvelope(HABITS_FILE_PATH);
         if (remoteHabits) {
@@ -277,7 +297,15 @@ export async function loadOrSyncVaultData(options: {
 
       const inboxFiles = await options.client.listInboxFiles();
       inboxPendingCount = inboxFiles.length;
-      syncedFromRemote = true;
+      if (conflictDocs.length > 0) {
+        syncedFromRemote = false;
+        const filesLabel = conflictDocs
+          .map((d) => (d === 'graph' ? 'graph.enc.json' : 'habits.enc.json'))
+          .join(' and ');
+        syncWarning = `Sync conflict on ${filesLabel}: another device updated remote while offline. Pull latest remote or force-push local changes.`;
+      } else {
+        syncedFromRemote = true;
+      }
     } catch (err) {
       syncedFromRemote = false;
       if (!(err instanceof GitHubSyncError) || err.code !== 'NETWORK_ERROR') {
@@ -298,9 +326,108 @@ export async function loadOrSyncVaultData(options: {
     habitsSha,
     graphDirty,
     habitsDirty,
+    conflictDocs,
     syncedFromRemote,
     ...(syncWarning ? { syncWarning } : {}),
     queuedCapturesCount,
     inboxPendingCount,
   };
+}
+
+/**
+ * Resolves a remote/local SHA conflict on `graph.enc.json` and/or `habits.enc.json`
+ * without wiping device credentials, non-extractable key, or queued `/inbox/` captures.
+ */
+export async function resolveVaultConflict(options: {
+  vault: LocalVault;
+  client: GitHubSyncClient;
+  strategy: 'keep_remote' | 'keep_local';
+  docs?: VaultConflictDoc[];
+  now?: string;
+}): Promise<LoadedVaultData> {
+  const keyRecord = await options.vault.getVaultKey();
+  if (!keyRecord) {
+    throw new Error('Vault key is not initialized on this device.');
+  }
+
+  const now = options.now ?? new Date().toISOString();
+  const targetDocs: VaultConflictDoc[] =
+    options.docs && options.docs.length > 0
+      ? Array.from(new Set(options.docs))
+      : ['graph', 'habits'];
+
+  for (const kind of targetDocs) {
+    const path = kind === 'graph' ? GRAPH_FILE_PATH : HABITS_FILE_PATH;
+
+    if (options.strategy === 'keep_remote') {
+      const remote = await options.client.readEncryptedEnvelope(path);
+      if (remote) {
+        const decrypted = await decryptJson<unknown>(remote.envelope, keyRecord.key);
+        if (kind === 'graph') {
+          migrateGraphDocument(decrypted, now);
+        } else {
+          migrateHabitsDocument(decrypted, now);
+        }
+        await options.vault.saveCachedDoc({
+          kind,
+          envelope: remote.envelope,
+          remoteSha: remote.sha,
+          dirty: false,
+          updatedAt: now,
+        });
+      } else {
+        const emptyDoc =
+          kind === 'graph'
+            ? createEmptyGraphDocument(now)
+            : createEmptyHabitsDocument(now);
+        const envelope = await encryptJson(emptyDoc, keyRecord.key, keyRecord.kdf);
+        await options.vault.saveCachedDoc({
+          kind,
+          envelope,
+          dirty: false,
+          updatedAt: now,
+        });
+      }
+      continue;
+    }
+
+    const cached = await options.vault.getCachedDoc(kind);
+    const localDoc = cached
+      ? kind === 'graph'
+        ? migrateGraphDocument(await decryptJson<unknown>(cached.envelope, keyRecord.key), now)
+        : migrateHabitsDocument(await decryptJson<unknown>(cached.envelope, keyRecord.key), now)
+      : kind === 'graph'
+        ? createEmptyGraphDocument(now)
+        : createEmptyHabitsDocument(now);
+
+    const freshEnvelope = await encryptJson(localDoc, keyRecord.key, keyRecord.kdf);
+    const remoteTip = await options.client.readEncryptedEnvelope(path);
+    const written =
+      kind === 'graph'
+        ? await options.client.writeGraphEnvelope(
+            freshEnvelope,
+            remoteTip?.sha,
+            'chore(vault): force-push local graph resolution',
+          )
+        : await options.client.writeHabitsEnvelope(
+            freshEnvelope,
+            remoteTip?.sha,
+            'chore(vault): force-push local habits resolution',
+          );
+
+    await options.vault.saveCachedDoc({
+      kind,
+      envelope: freshEnvelope,
+      remoteSha: written.sha,
+      dirty: false,
+      updatedAt: now,
+    });
+  }
+
+  return loadOrSyncVaultData({
+    vault: options.vault,
+    client: options.client,
+    isOnline: true,
+    now,
+  });
 }

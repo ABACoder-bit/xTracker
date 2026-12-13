@@ -23,9 +23,11 @@ export function App() {
   const habitsDirty = useAppStore((state) => state.habitsDirty);
   const pendingInbox = useAppStore((state) => state.pendingInbox);
   const syncError = useAppStore((state) => state.syncError);
+  const syncConflictDocs = useAppStore((state) => state.syncConflictDocs);
   const lastSyncedAt = useAppStore((state) => state.lastSyncedAt);
   const hydrateFromVault = useAppStore((state) => state.hydrateFromVault);
   const syncWorkspace = useAppStore((state) => state.syncWorkspace);
+  const resolveSyncConflict = useAppStore((state) => state.resolveSyncConflict);
   const setActiveTab = useAppStore((state) => state.setActiveTab);
   const updateLlmApiKey = useAppStore((state) => state.updateLlmApiKey);
   const resetDeviceVault = useAppStore((state) => state.resetDeviceVault);
@@ -133,6 +135,39 @@ export function App() {
         <div className="alert-error" role="alert">
           {syncError}
         </div>
+      ) : null}
+
+      {vaultState === 'ready' && syncConflictDocs.length > 0 ? (
+        <section className="card" aria-label="Resolve Sync Conflict">
+          <h2 className="card-title">Sync Conflict Detected</h2>
+          <p className="card-description" style={{ marginBottom: '0.85rem' }}>
+            Remote updates diverged on{' '}
+            {syncConflictDocs
+              .map((doc) => (doc === 'graph' ? 'graph.enc.json' : 'habits.enc.json'))
+              .join(' and ')}
+            . Your PAT, vault key, and queued <code>/inbox/</code> captures remain safe.
+          </p>
+          <div className="action-row">
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={status === 'syncing'}
+              onClick={() => void resolveSyncConflict({ strategy: 'keep_remote' })}
+            >
+              Pull Latest Remote (Discard Local)
+            </button>
+            {graphDirty || habitsDirty ? (
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={status === 'syncing'}
+                onClick={() => void resolveSyncConflict({ strategy: 'keep_local' })}
+              >
+                Force Push Local Changes
+              </button>
+            ) : null}
+          </div>
+        </section>
       ) : null}
 
       {vaultState === 'loading' ? (

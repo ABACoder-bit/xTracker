@@ -3,12 +3,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_WIP_CAP_PER_DOMAIN,
   LocalVault,
+  base64ToBytes,
   bytesToBase64,
   createLocalVault,
   decryptJson,
   deleteLocalVaultDatabase,
   encryptJson,
   initializeVaultKey,
+  validateEnvelope,
 } from '../vault/index.ts';
 import {
   MIN_PASSPHRASE_LENGTH,
@@ -94,9 +96,11 @@ describe('validateOnboardingInput', () => {
 describe('completeDeviceOnboarding', () => {
   it('initializes a brand-new empty vault without saving the passphrase', async () => {
     const vault = createTestVault('init');
+    const putCalls: Array<{ url: string; rawEnvelope: string }> = [];
 
-    const fetchImpl: FetchLike = async (input) => {
+    const fetchImpl: FetchLike = async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
       if (url.endsWith('/repos/example-owner/xTracker_Data')) {
         return new Response(
           JSON.stringify({
@@ -106,6 +110,15 @@ describe('completeDeviceOnboarding', () => {
             owner: { login: 'example-owner' },
           }),
           { status: 200 },
+        );
+      }
+      if (method === 'PUT' && url.includes(`/contents/${GRAPH_FILE_PATH}`)) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { content?: string };
+        const rawEnvelope = new TextDecoder().decode(base64ToBytes(body.content ?? ''));
+        putCalls.push({ url, rawEnvelope });
+        return new Response(
+          JSON.stringify({ content: { path: GRAPH_FILE_PATH, sha: 'graph-init-sha-1' } }),
+          { status: 201 },
         );
       }
       return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 });
@@ -127,6 +140,19 @@ describe('completeDeviceOnboarding', () => {
     const savedKey = await vault.getVaultKey();
     expect(savedKey?.key.extractable).toBe(false);
 
+    expect(putCalls).toHaveLength(1);
+    expect(putCalls[0].rawEnvelope).not.toContain(TEST_PASSPHRASE);
+    expect(putCalls[0].rawEnvelope).not.toContain(DUMMY_PAT);
+    const parsedEnvelope = JSON.parse(putCalls[0].rawEnvelope) as unknown;
+    expect(validateEnvelope(parsedEnvelope)).toBe(true);
+    if (validateEnvelope(parsedEnvelope)) {
+      expect(parsedEnvelope.kdf).toEqual(savedKey?.kdf);
+    }
+
+    const cachedGraph = await vault.getCachedDoc('graph');
+    expect(cachedGraph?.dirty).toBe(false);
+    expect(cachedGraph?.remoteSha).toBe('graph-init-sha-1');
+
     const savedCreds = await vault.getCredentials();
     expect(savedCreds).toMatchObject({
       repoOwner: 'example-owner',
@@ -135,6 +161,120 @@ describe('completeDeviceOnboarding', () => {
       pat: DUMMY_PAT,
     });
     expect(JSON.stringify(savedCreds)).not.toContain(TEST_PASSPHRASE);
+  });
+
+  it('allows immediate multi-device unlock on Device B after Device A initializes an empty repo', async () => {
+    const vaultA = createTestVault('multi-a');
+    const vaultB = createTestVault('multi-b');
+    let remoteGraph: { sha: string; contentBase64: string } | null = null;
+
+    const fetchImpl: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.endsWith('/repos/example-owner/xTracker_Data')) {
+        return new Response(
+          JSON.stringify({
+            name: 'xTracker_Data',
+            private: true,
+            default_branch: 'main',
+            owner: { login: 'example-owner' },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(`/contents/${GRAPH_FILE_PATH}`)) {
+        if (method === 'GET') {
+          if (!remoteGraph) {
+            return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 });
+          }
+          return new Response(
+            JSON.stringify({
+              type: 'file',
+              name: GRAPH_FILE_PATH,
+              path: GRAPH_FILE_PATH,
+              sha: remoteGraph.sha,
+              encoding: 'base64',
+              content: remoteGraph.contentBase64,
+            }),
+            { status: 200 },
+          );
+        }
+        if (method === 'PUT') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { content?: string };
+          remoteGraph = { sha: 'graph-sha-init', contentBase64: body.content ?? '' };
+          return new Response(
+            JSON.stringify({ content: { path: GRAPH_FILE_PATH, sha: remoteGraph.sha } }),
+            { status: 201 },
+          );
+        }
+      }
+      return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 });
+    };
+
+    const resA = await completeDeviceOnboarding(
+      {
+        repoUrl: 'example-owner/xTracker_Data',
+        pat: DUMMY_PAT,
+        passphrase: TEST_PASSPHRASE,
+        confirmPassphrase: TEST_PASSPHRASE,
+      },
+      { vault: vaultA, fetchImpl },
+    );
+    expect(resA.mode).toBe('initialized');
+
+    const resB = await completeDeviceOnboarding(
+      {
+        repoUrl: 'example-owner/xTracker_Data',
+        pat: DUMMY_PAT,
+        passphrase: TEST_PASSPHRASE,
+      },
+      { vault: vaultB, fetchImpl },
+    );
+    expect(resB.mode).toBe('unlocked');
+
+    const keyA = await vaultA.getVaultKey();
+    const keyB = await vaultB.getVaultKey();
+    expect(keyA?.kdf).toEqual(keyB?.kdf);
+  });
+
+  it('leaves LocalVault empty when read-only PAT fails (403) while writing initial graph', async () => {
+    const vault = createTestVault('readonly-pat');
+    const fetchImpl: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.endsWith('/repos/example-owner/xTracker_Data')) {
+        return new Response(
+          JSON.stringify({
+            name: 'xTracker_Data',
+            private: true,
+            default_branch: 'main',
+            owner: { login: 'example-owner' },
+          }),
+          { status: 200 },
+        );
+      }
+      if (method === 'PUT' && url.includes(`/contents/${GRAPH_FILE_PATH}`)) {
+        return new Response(JSON.stringify({ message: 'Resource not accessible by personal access token' }), {
+          status: 403,
+        });
+      }
+      return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 });
+    };
+
+    await expect(
+      completeDeviceOnboarding(
+        {
+          repoUrl: 'example-owner/xTracker_Data',
+          pat: DUMMY_PAT,
+          passphrase: TEST_PASSPHRASE,
+        },
+        { vault, fetchImpl },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(await vault.getVaultKey()).toBeNull();
+    expect(await vault.getCredentials()).toBeNull();
+    expect(await vault.getCachedDoc('graph')).toBeNull();
   });
 
   it('unlocks an existing remote vault using the remote salt and decrypts existing data', async () => {

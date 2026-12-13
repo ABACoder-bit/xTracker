@@ -189,6 +189,7 @@ function resetAppStore() {
     habitsSha: undefined,
     graphDirty: false,
     habitsDirty: false,
+    syncConflictDocs: [],
     presentationMode: 'reroll',
     pendingInbox: [],
     syncError: null,

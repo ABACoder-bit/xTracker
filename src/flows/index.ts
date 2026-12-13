@@ -2,9 +2,11 @@ export {
   createSyncClientFromVault,
   loadOrSyncVaultData,
   persistGraphAndHabits,
+  resolveVaultConflict,
   type LoadedVaultData,
   type PersistVaultDocsOptions,
   type PersistVaultDocsResult,
+  type VaultConflictDoc,
 } from './vaultSession.ts';
 
 export {

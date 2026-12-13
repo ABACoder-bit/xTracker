@@ -1,7 +1,9 @@
+import { createEmptyGraphDocument } from '../engine/index.ts';
 import {
   VaultCryptoError,
   decryptJson,
   deriveVaultKey,
+  encryptJson,
   initializeVaultKey,
   type DeviceSettings,
   type LocalVault,
@@ -167,6 +169,13 @@ export async function completeDeviceOnboarding(
 
   let mode: 'initialized' | 'unlocked';
   let keyRecord: Awaited<ReturnType<typeof initializeVaultKey>>;
+  let initialGraphCache:
+    | {
+        envelope: Awaited<ReturnType<typeof encryptJson>>;
+        sha: string;
+        updatedAt: string;
+      }
+    | undefined;
 
   if (existingEnvelope) {
     const derivedKey = await deriveVaultKey(parsed.passphrase, existingEnvelope.envelope.kdf);
@@ -187,7 +196,23 @@ export async function completeDeviceOnboarding(
     };
   } else {
     mode = 'initialized';
+    const now = new Date().toISOString();
     keyRecord = await initializeVaultKey(parsed.passphrase);
+    const initialEnvelope = await encryptJson(
+      createEmptyGraphDocument(now),
+      keyRecord.key,
+      keyRecord.kdf,
+    );
+    const written = await client.writeGraphEnvelope(
+      initialEnvelope,
+      undefined,
+      'chore(vault): initialize encrypted graph vault',
+    );
+    initialGraphCache = {
+      envelope: initialEnvelope,
+      sha: written.sha,
+      updatedAt: now,
+    };
   }
 
   await deps.vault.saveVaultKey(keyRecord);
@@ -199,6 +224,15 @@ export async function completeDeviceOnboarding(
     ...(parsed.llmApiKey ? { llmApiKey: parsed.llmApiKey } : {}),
     updatedAt: new Date().toISOString(),
   });
+  if (initialGraphCache) {
+    await deps.vault.saveCachedDoc({
+      kind: 'graph',
+      envelope: initialGraphCache.envelope,
+      remoteSha: initialGraphCache.sha,
+      dirty: false,
+      updatedAt: initialGraphCache.updatedAt,
+    });
+  }
   const settings = await deps.vault.getOrCreateSettings();
   const queuedCount = await deps.vault.countQueuedCaptures();
 

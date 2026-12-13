@@ -27,12 +27,19 @@ import {
   logDeferredNodeTimeAndPersist,
   persistGraphAndHabits,
   recordCompassFeedbackAndPersist,
+  resolveVaultConflict,
   submitBrainDump,
   type PendingInboxCapture,
   type SubmitBrainDumpResult,
   type TriageDecision,
+  type VaultConflictDoc,
 } from '../flows/index.ts';
-import type { FetchLike } from '../sync/index.ts';
+import {
+  GRAPH_FILE_PATH,
+  GitHubSyncError,
+  HABITS_FILE_PATH,
+  type FetchLike,
+} from '../sync/index.ts';
 import {
   createLocalVault,
   type LocalVault,
@@ -85,6 +92,22 @@ function markAlreadyCompacted(
 
 let storeMutationChain: Promise<unknown> = Promise.resolve();
 
+function detectConflictDocs(
+  err: unknown,
+  existing: VaultConflictDoc[],
+): VaultConflictDoc[] {
+  if (!(err instanceof GitHubSyncError) || err.code !== 'CONFLICT') {
+    return existing;
+  }
+  const doc: VaultConflictDoc =
+    err.path === HABITS_FILE_PATH
+      ? 'habits'
+      : err.path === GRAPH_FILE_PATH
+        ? 'graph'
+        : 'graph';
+  return existing.includes(doc) ? existing : [...existing, doc];
+}
+
 function enqueueStoreMutation<T>(task: () => Promise<T>): Promise<T> {
   const next = storeMutationChain.then(task, task);
   storeMutationChain = next.catch(() => undefined);
@@ -108,6 +131,7 @@ interface AppState {
   habitsSha?: string;
   graphDirty: boolean;
   habitsDirty: boolean;
+  syncConflictDocs: VaultConflictDoc[];
   presentationMode: PresentationMode;
   pendingInbox: PendingInboxCapture[];
   syncError: string | null;
@@ -150,6 +174,11 @@ interface AppState {
   syncWorkspace: (options?: {
     vault?: LocalVault;
     isOnline?: boolean;
+    fetchImpl?: FetchLike;
+  }) => Promise<void>;
+  resolveSyncConflict: (options: {
+    strategy: 'keep_remote' | 'keep_local';
+    vault?: LocalVault;
     fetchImpl?: FetchLike;
   }) => Promise<void>;
   submitQuickCapture: (options: {
@@ -226,6 +255,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   habitsSha: undefined,
   graphDirty: false,
   habitsDirty: false,
+  syncConflictDocs: [],
   presentationMode: 'reroll',
   pendingInbox: [],
   syncError: null,
@@ -395,6 +425,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         habitsSha: undefined,
         graphDirty: false,
         habitsDirty: false,
+        syncConflictDocs: [],
         presentationMode: 'reroll',
         pendingInbox: [],
         syncError: null,
@@ -439,6 +470,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           habitsSha: data.habitsSha,
           graphDirty: data.graphDirty,
           habitsDirty: data.habitsDirty,
+          syncConflictDocs: data.conflictDocs,
           queuedCount: data.queuedCapturesCount,
           pendingInbox,
           lastSyncedAt: data.syncedFromRemote
@@ -451,6 +483,64 @@ export const useAppStore = create<AppState>((set, get) => ({
           syncError:
             err instanceof Error ? err.message : 'Failed to sync vault workspace.',
         });
+      } finally {
+        set({ status: 'ready' });
+      }
+    }),
+
+  resolveSyncConflict: (options) =>
+    enqueueStoreMutation(async () => {
+      const vault = options.vault ?? defaultLocalVault;
+      set({ status: 'syncing', syncError: null });
+      try {
+        const client = await createSyncClientFromVault(vault, options.fetchImpl);
+        if (!client) {
+          throw new Error('Connect your device vault before resolving sync conflicts.');
+        }
+
+        const currentConflicts = get().syncConflictDocs;
+        const data = await resolveVaultConflict({
+          vault,
+          client,
+          strategy: options.strategy,
+          docs: currentConflicts.length > 0 ? currentConflicts : ['graph', 'habits'],
+        });
+
+        let pendingInbox = get().pendingInbox;
+        let inboxWarning: string | undefined;
+        try {
+          const loaded = await loadPendingInboxCaptures({ vault, client, isOnline: true });
+          pendingInbox = markAlreadyCompacted(loaded, data.graph, data.habits);
+        } catch (inboxErr) {
+          inboxWarning =
+            inboxErr instanceof Error
+              ? inboxErr.message
+              : 'Unable to refresh remote inbox.';
+        }
+
+        set({
+          graph: data.graph,
+          habits: data.habits,
+          graphSha: data.graphSha,
+          habitsSha: data.habitsSha,
+          graphDirty: data.graphDirty,
+          habitsDirty: data.habitsDirty,
+          syncConflictDocs: data.conflictDocs,
+          queuedCount: data.queuedCapturesCount,
+          pendingInbox,
+          lastSyncedAt: data.syncedFromRemote
+            ? new Date().toISOString()
+            : get().lastSyncedAt,
+          syncError: data.syncWarning ?? inboxWarning ?? null,
+        });
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Failed to resolve sync conflict.';
+        set((s) => ({
+          syncError: msg,
+          syncConflictDocs: detectConflictDocs(err, s.syncConflictDocs),
+        }));
+        throw err;
       } finally {
         set({ status: 'ready' });
       }
@@ -570,7 +660,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Failed to commit triage.';
-        set({ syncError: msg });
+        set((s) => ({
+          syncError: msg,
+          syncConflictDocs: detectConflictDocs(err, s.syncConflictDocs),
+        }));
         throw err;
       } finally {
         set({ status: 'ready' });
@@ -606,7 +699,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Failed to record feedback.';
-        set({ syncError: msg });
+        set((s) => ({
+          syncError: msg,
+          syncConflictDocs: detectConflictDocs(err, s.syncConflictDocs),
+        }));
         throw err;
       } finally {
         set({ status: 'ready' });
@@ -666,7 +762,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Failed to complete item.';
-        set({ syncError: msg });
+        set((s) => ({
+          syncError: msg,
+          syncConflictDocs: detectConflictDocs(err, s.syncConflictDocs),
+        }));
         throw err;
       } finally {
         set({ status: 'ready' });
@@ -704,7 +803,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Failed to log time.';
-        set({ syncError: msg });
+        set((s) => ({
+          syncError: msg,
+          syncConflictDocs: detectConflictDocs(err, s.syncConflictDocs),
+        }));
         throw err;
       } finally {
         set({ status: 'ready' });
@@ -745,7 +847,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Failed to log habit time.';
-        set({ syncError: msg });
+        set((s) => ({
+          syncError: msg,
+          syncConflictDocs: detectConflictDocs(err, s.syncConflictDocs),
+        }));
         throw err;
       } finally {
         set({ status: 'ready' });
@@ -796,7 +901,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       } catch (err) {
         const msg =
           err instanceof Error ? err.message : 'Failed to update encrypted graph.';
-        set({ syncError: msg });
+        set((s) => ({
+          syncError: msg,
+          syncConflictDocs: detectConflictDocs(err, s.syncConflictDocs),
+        }));
         throw err;
       } finally {
         set({ status: 'ready' });
