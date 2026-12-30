@@ -5,6 +5,8 @@ import {
   ENERGY_LEVELS,
   HABIT_REPEATABILITIES,
   HORIZONS,
+  INITIATIVE_REASONS,
+  INITIATIVE_SLOTS,
   LIFE_DOMAINS,
   QUALITATIVE_PRIORITIES,
   canActivateInitiative,
@@ -14,6 +16,8 @@ import {
   type GraphDocument,
   type HabitRepeatability,
   type Horizon,
+  type InitiativeReason,
+  type InitiativeSlot,
   type LifeDomain,
   type NodeDependency,
   type QualitativePriority,
@@ -59,6 +63,9 @@ function MergeTriageItemForm({
   const [parentGoalId, setParentGoalId] = useState('');
   const [moodTagsInput, setMoodTagsInput] = useState('');
   const [swapHibernateId, setSwapHibernateId] = useState('');
+  const [slot, setSlot] = useState<InitiativeSlot | ''>('');
+  const [reason, setReason] = useState<InitiativeReason | ''>('');
+  const [doneDefinition, setDoneDefinition] = useState('');
   const [selectedDepId, setSelectedDepId] = useState('');
   const [selectedDepMode, setSelectedDepMode] = useState<DependencyMode>('sequential');
   const [dependencies, setDependencies] = useState<NodeDependency[]>([]);
@@ -257,9 +264,21 @@ function MergeTriageItemForm({
         setError('Provide a title and positive minutes estimate.');
         return;
       }
+      if (
+        destination === 'active_orbit' &&
+        nodeType === 'initiative' &&
+        reason === 'feel_should'
+      ) {
+        setError(
+          'Initiatives marked "Feel I should" cannot be activated. Restate as "Want to" / "Have to" or park in Hibernating.',
+        );
+        return;
+      }
       if (needsSwap && !swapHibernateId) {
         setError(
-          `Active Orbit WIP cap (${wipStatus.cap}) reached for ${DOMAIN_LABELS[effectiveDomain]}. Select an initiative to hibernate or choose Hibernating.`,
+          wipStatus.totalCapReached
+            ? `You already have ${wipStatus.totalCapReached} active initiatives in total. Choose Hibernating, or finish, hibernate or drop one in Rituals first.`
+            : `Active Orbit WIP cap (${wipStatus.cap}) reached for ${DOMAIN_LABELS[effectiveDomain]}. Select an initiative to hibernate or choose Hibernating.`,
         );
         return;
       }
@@ -296,6 +315,11 @@ function MergeTriageItemForm({
         ...(cycleId ? { cycleId } : {}),
         ...(skillUnlocked.trim() ? { skillUnlocked: skillUnlocked.trim() } : {}),
         ...(needsSwap && swapHibernateId ? { swapHibernateId } : {}),
+        ...(nodeType === 'initiative' && slot ? { slot } : {}),
+        ...(nodeType === 'initiative' && reason ? { reason } : {}),
+        ...(nodeType === 'initiative' && doneDefinition.trim()
+          ? { doneDefinition: doneDefinition.trim() }
+          : {}),
       };
     }
 
@@ -434,6 +458,10 @@ function MergeTriageItemForm({
 
       <div className="field">
         <label htmlFor="triage-destination">Route To</label>
+        <p className="muted-note" style={{ margin: 0 }}>
+          Sort guide: Finish (clear end) → Initiative · Maintain (ongoing) → Habit ·
+          Curious → Idea Vault
+        </p>
         <select
           id="triage-destination"
           value={destination}
@@ -518,13 +546,70 @@ function MergeTriageItemForm({
             </div>
           </div>
 
+          {nodeType === 'initiative' ? (
+            <div className="grid-three">
+              <div className="field">
+                <label htmlFor="triage-slot">Slot (optional)</label>
+                <select
+                  id="triage-slot"
+                  value={slot}
+                  onChange={(e) => setSlot(e.target.value as InitiativeSlot | '')}
+                  disabled={formLocked}
+                >
+                  <option value="">Unassigned</option>
+                  {INITIATIVE_SLOTS.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="triage-reason">Reason (optional)</label>
+                <select
+                  id="triage-reason"
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value as InitiativeReason | '')}
+                  disabled={formLocked}
+                >
+                  <option value="">Unspecified</option>
+                  {INITIATIVE_REASONS.map((r) => (
+                    <option key={r} value={r}>
+                      {r === 'want_to'
+                        ? 'Want to'
+                        : r === 'have_to'
+                          ? 'Have to'
+                          : 'Feel I should (parked)'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="triage-done-def">What &ldquo;done&rdquo; means</label>
+                <input
+                  id="triage-done-def"
+                  type="text"
+                  placeholder="One sentence finish line"
+                  value={doneDefinition}
+                  onChange={(e) => setDoneDefinition(e.target.value)}
+                  disabled={formLocked}
+                />
+              </div>
+            </div>
+          ) : null}
+
           {destination === 'active_orbit' && nodeType === 'initiative' ? (
             <div className="wip-banner">
               Active Orbit slots in {DOMAIN_LABELS[effectiveDomain]}:{' '}
               <strong>
                 {wipStatus.activeCount} / {wipStatus.cap}
               </strong>
-              {needsSwap ? (
+              {needsSwap && activeDomainInitiatives.length === 0 ? (
+                <p className="field-error">
+                  All {wipStatus.totalCapReached} total slots are in use. Choose Hibernating, or
+                  free a slot in Rituals first.
+                </p>
+              ) : needsSwap ? (
                 <div className="field" style={{ marginTop: '0.6rem' }}>
                   <label htmlFor="triage-swap">
                     Cap full — choose an active initiative to hibernate:

@@ -45,6 +45,7 @@ describe('Active Orbit WIP cap enforcement', () => {
   it('enforces default cap of 2 active initiatives per domain independently', () => {
     let graph = createEmptyGraphDocument(NOW);
     expect(graph.wipConfig.defaultCap).toBe(DEFAULT_WIP_CAP);
+    graph.wipConfig.totalCap = 12; // isolate the per-domain rule
 
     graph = addGraphNode(graph, makeInitiative('w1', 'work_career', 'active_orbit'), NOW);
     graph = addGraphNode(graph, makeInitiative('w2', 'work_career', 'active_orbit'), NOW);

@@ -23,11 +23,18 @@ export interface CaptureToInboxOptions<T> {
 
 export type CaptureToInboxResult =
   | { status: 'synced'; path: string; sha: string }
-  | { status: 'queued'; path: string; queueId: string };
+  | {
+      status: 'queued';
+      path: string;
+      queueId: string;
+      /** Set when GitHub rejected the upload (expired PAT, 5xx, …) rather than being offline. */
+      syncError?: string;
+    };
 
 /**
  * Encrypts a capture payload immediately on-device and uploads it to `/inbox/`.
- * Queues the encrypted envelope in IndexedDB if offline or if a network error occurs.
+ * Queues the encrypted envelope in IndexedDB if offline or if GitHub rejects the upload
+ * for any reason, so a capture is never lost to an expired PAT or a server error.
  */
 export async function captureToInboxOrQueue<T>(
   options: CaptureToInboxOptions<T>,
@@ -46,6 +53,7 @@ export async function captureToInboxOrQueue<T>(
   const queueId = `${timestampMs}-${settings.deviceId}-${randomSuffix}`;
   const createdAt = new Date(timestampMs).toISOString();
 
+  let syncError: string | undefined;
   if (options.isOnline !== false && options.client !== null) {
     try {
       const uploaded = await options.client.appendInboxEnvelope(path, envelope);
@@ -55,8 +63,11 @@ export async function captureToInboxOrQueue<T>(
         sha: uploaded.sha,
       };
     } catch (err) {
-      if (!(err instanceof GitHubSyncError) || err.code !== 'NETWORK_ERROR') {
+      if (!(err instanceof GitHubSyncError)) {
         throw err;
+      }
+      if (err.code !== 'NETWORK_ERROR') {
+        syncError = err.message;
       }
     }
   }
@@ -72,6 +83,7 @@ export async function captureToInboxOrQueue<T>(
     status: 'queued',
     path,
     queueId,
+    ...(syncError ? { syncError } : {}),
   };
 }
 

@@ -20,6 +20,7 @@ function buildNodeMap(graph: GraphDocument): Map<string, GraphNode> {
 
 /**
  * Returns IDs of `sequential` dependencies that are missing or not yet `completed`.
+ * Dropped (`archived`) dependencies no longer block.
  */
 export function getBlockingDependencies(graph: GraphDocument, nodeId: string): string[] {
   const nodeMap = buildNodeMap(graph);
@@ -30,7 +31,7 @@ export function getBlockingDependencies(graph: GraphDocument, nodeId: string): s
   for (const dep of node.dependencies) {
     if (dep.mode !== 'sequential') continue;
     const target = nodeMap.get(dep.nodeId);
-    if (!target || target.status !== 'completed') {
+    if (!target || (target.status !== 'completed' && target.status !== 'archived')) {
       blockers.push(dep.nodeId);
     }
   }

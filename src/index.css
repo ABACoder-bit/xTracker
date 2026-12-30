@@ -520,7 +520,7 @@ body {
 
 @media (max-width: 640px) {
   .domain-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -560,6 +560,7 @@ body {
 }
 
 .ritual-list-row {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   justify-content: space-between;

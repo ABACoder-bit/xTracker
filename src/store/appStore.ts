@@ -236,6 +236,40 @@ interface AppState {
   }) => Promise<GraphDocument>;
 }
 
+type SetAppState = (update: (state: AppState) => Partial<AppState>) => void;
+
+/**
+ * After GitHub rejects a save, `persistGraphAndHabits` has already cached the change
+ * locally as dirty. Reload that cache so the screen matches it and later edits build on it.
+ */
+async function recoverFromFailedSave(
+  err: unknown,
+  vault: LocalVault,
+  set: SetAppState,
+  fallback: string,
+): Promise<unknown> {
+  const reason = err instanceof Error ? err.message : fallback;
+  if (!(err instanceof GitHubSyncError)) {
+    set(() => ({ syncError: reason }));
+    return err;
+  }
+
+  const local = await loadOrSyncVaultData({ vault, client: null, isOnline: false });
+  const message = `Saved on this device, but not on GitHub yet: ${reason}`;
+  set((s) => ({
+    graph: local.graph,
+    habits: local.habits,
+    graphSha: local.graphSha,
+    habitsSha: local.habitsSha,
+    graphDirty: local.graphDirty,
+    habitsDirty: local.habitsDirty,
+    pendingInbox: markAlreadyCompacted(s.pendingInbox, local.graph, local.habits),
+    syncError: message,
+    syncConflictDocs: detectConflictDocs(err, s.syncConflictDocs),
+  }));
+  return new Error(message, { cause: err });
+}
+
 export const defaultLocalVault = createLocalVault();
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -659,12 +693,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               : null,
         });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Failed to commit triage.';
-        set((s) => ({
-          syncError: msg,
-          syncConflictDocs: detectConflictDocs(err, s.syncConflictDocs),
-        }));
-        throw err;
+        throw await recoverFromFailedSave(err, vault, set, 'Failed to commit triage.');
       } finally {
         set({ status: 'ready' });
       }
@@ -698,12 +727,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           graphDirty: res.graphDirty,
         });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Failed to record feedback.';
-        set((s) => ({
-          syncError: msg,
-          syncConflictDocs: detectConflictDocs(err, s.syncConflictDocs),
-        }));
-        throw err;
+        throw await recoverFromFailedSave(err, vault, set, 'Failed to record feedback.');
       } finally {
         set({ status: 'ready' });
       }
@@ -761,12 +785,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           unlockedSkill: res.unlockedSkill,
         };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Failed to complete item.';
-        set((s) => ({
-          syncError: msg,
-          syncConflictDocs: detectConflictDocs(err, s.syncConflictDocs),
-        }));
-        throw err;
+        throw await recoverFromFailedSave(err, vault, set, 'Failed to complete item.');
       } finally {
         set({ status: 'ready' });
       }
@@ -802,12 +821,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           graphDirty: res.graphDirty,
         });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Failed to log time.';
-        set((s) => ({
-          syncError: msg,
-          syncConflictDocs: detectConflictDocs(err, s.syncConflictDocs),
-        }));
-        throw err;
+        throw await recoverFromFailedSave(err, vault, set, 'Failed to log time.');
       } finally {
         set({ status: 'ready' });
       }
@@ -846,12 +860,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           ),
         });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Failed to log habit time.';
-        set((s) => ({
-          syncError: msg,
-          syncConflictDocs: detectConflictDocs(err, s.syncConflictDocs),
-        }));
-        throw err;
+        throw await recoverFromFailedSave(err, vault, set, 'Failed to log habit time.');
       } finally {
         set({ status: 'ready' });
       }
@@ -899,13 +908,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
         return validatedGraph;
       } catch (err) {
-        const msg =
-          err instanceof Error ? err.message : 'Failed to update encrypted graph.';
-        set((s) => ({
-          syncError: msg,
-          syncConflictDocs: detectConflictDocs(err, s.syncConflictDocs),
-        }));
-        throw err;
+        throw await recoverFromFailedSave(err, vault, set, 'Failed to update encrypted graph.');
       } finally {
         set({ status: 'ready' });
       }

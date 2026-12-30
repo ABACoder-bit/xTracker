@@ -41,7 +41,19 @@ export type DependencyMode = (typeof DEPENDENCY_MODES)[number];
 export const HABIT_REPEATABILITIES = ['essential', 'steady', 'flexible'] as const;
 export type HabitRepeatability = (typeof HABIT_REPEATABILITIES)[number];
 
+/** Active initiative slot types from IDEAS.md v1.1. */
+export const INITIATIVE_SLOTS = ['main', 'small', 'trial'] as const;
+export type InitiativeSlot = (typeof INITIATIVE_SLOTS)[number];
+
+/** Reason classification for initiatives before activation. */
+export const INITIATIVE_REASONS = ['want_to', 'have_to', 'feel_should'] as const;
+export type InitiativeReason = (typeof INITIATIVE_REASONS)[number];
+
 export const DEFAULT_WIP_CAP = 2 as const;
+/** Active initiatives allowed across all domains together. */
+export const DEFAULT_TOTAL_WIP_CAP = 3 as const;
+/** Fixed Compass boost for `slot: 'main'` initiatives and their tasks (immune to weight learning). */
+export const MAIN_SLOT_SCORE_BOOST = 0.25 as const;
 
 export interface AdaptiveScoringWeights {
   urgency: number;
@@ -83,6 +95,16 @@ export interface GraphNode {
   skillUnlocked?: string;
   parentId?: string;
   cycleId?: string;
+  /** Optional v1.1 slot for active initiatives (`main`, `small`, `trial`). */
+  slot?: InitiativeSlot;
+  /** Optional v1.1 reason (`feel_should` cannot be activated until restated). */
+  reason?: InitiativeReason;
+  /** One sentence describing what "done" means for this initiative/task. */
+  doneDefinition?: string;
+  /** One-line reflection saved when dropping (`archived`) an item. */
+  dropLesson?: string;
+  /** Consecutive cycles an initiative has been continued. */
+  cyclesContinued?: number;
   createdAt: string;
   updatedAt: string;
   lastTouchedAt: string;
@@ -113,6 +135,8 @@ export interface ThreeWeekCycle {
 export interface WipConfig {
   defaultCap: number;
   domainOverrides: Partial<Record<LifeDomain, number>>;
+  /** Cap across all domains; `DEFAULT_TOTAL_WIP_CAP` when absent. */
+  totalCap?: number;
 }
 
 export interface WeightLearningStats {

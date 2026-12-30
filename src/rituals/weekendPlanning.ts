@@ -1,6 +1,8 @@
 import {
   LIFE_DOMAINS,
   addGraphNode,
+  getActiveInitiatives,
+  getTotalWipCap,
   getWipCapForDomain,
   removeIdeaVaultItem,
   setNodeStatus,
@@ -34,6 +36,8 @@ export interface ActiveCycleProgress {
 
 /** Summarizes Active Orbit WIP capacity, initiatives, and tasks across all 6 domains. */
 export function getWeekendDomainOverview(graph: GraphDocument): WeekendDomainOverview[] {
+  const totalRemaining =
+    getTotalWipCap(graph.wipConfig) - getActiveInitiatives(graph).length;
   return LIFE_DOMAINS.map((domain) => {
     const cap = getWipCapForDomain(graph.wipConfig, domain);
     const domainNodes = graph.nodes.filter((n) => n.domain === domain);
@@ -57,7 +61,7 @@ export function getWeekendDomainOverview(graph: GraphDocument): WeekendDomainOve
       hibernatingInitiatives,
       completedInitiativesCount,
       activeTasksCount,
-      slotsRemaining: Math.max(0, cap - activeInitiatives.length),
+      slotsRemaining: Math.max(0, Math.min(cap - activeInitiatives.length, totalRemaining)),
     };
   });
 }

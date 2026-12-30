@@ -10,25 +10,25 @@ Instead of a passive to-do list where you spend your free time deciding *what* t
 
 ---
 
-## 1. Project Status (as of 2026-12-30 · commit `f94df5b`)
+## 1. Project Status (as of 2026-12-30 · v1.1 integrated)
 
-All implementation phases (**Phases 1 → 4**) plus post-audit hardening are **complete, verified by automated checks, and pushed to `origin/main`**. Only live manual end-to-end testing (real GitHub PAT sync, live Gemini API calls, and WebGL/iOS Safari PWA rendering) remains.
+All implementation phases (**Phases 1 → 4**), post-audit hardening, **data-safety patch (`xtracker-fixes.patch`)**, and **v1.1 focus features (`IDEAS.md`)** are **complete and verified by automated checks**. Only live manual end-to-end testing (real GitHub PAT sync, live Gemini API calls, and WebGL/iOS Safari PWA rendering) remains.
 
 | Phase | Scope | Status |
 | :--- | :--- | :--- |
-| **Phase 1 — Foundation & Vault** | Vite + React + TS PWA (`base: '/xTracker/'`), CI/Pages workflow (`.github/workflows/deploy.yml`), Web Crypto AES-GCM-256 + PBKDF2-SHA256 (600k) non-extractable `CryptoKey` in IndexedDB, SHA-checked GitHub REST sync, Device Onboarding UI (now anchoring initial `/graph.enc.json` salt on first-device init). | Complete |
-| **Phase 2 — Core Engine** | Versioned schemas (`schemaVersion`) & forward migrations, 5 horizons (no `annual`), 6 life domains, sequential/parallel DAG unlock & cycle detection, hard per-domain Active Orbit WIP caps (default `2`) + atomic swaps, local adaptive scoring engine + online weight learning, post-completion time logging & estimate calibration. | Complete |
+| **Phase 1 — Foundation & Vault** | Vite + React + TS PWA (`base: '/xTracker/'`), CI/Pages workflow (`.github/workflows/deploy.yml`), Web Crypto AES-GCM-256 + PBKDF2-SHA256 (600k) non-extractable `CryptoKey` in IndexedDB, SHA-checked GitHub REST sync, Device Onboarding UI (anchors initial `/graph.enc.json` salt on first-device init). | Complete |
+| **Phase 2 — Core Engine** | Versioned schemas (`schemaVersion`) & forward migrations, 5 horizons (no `annual`), 6 life domains, sequential/parallel DAG unlock & cycle detection, hard per-domain + total Active Orbit WIP caps (default `2`/domain, `3` total), local adaptive scoring engine + online weight learning, post-completion time logging & estimate calibration. | Complete |
 | **Phase 3A — Local Daily Flows** | 100% local, zero-LLM offline Quick Brain Dump → append-only `/inbox/`, compaction-before-delete Fast Merge & Triage UI, Weekday Execution Compass with *Single + Reroll* vs. *Primary + Quick-Win* toggle, customizable base scoring weights panel, and deferred after-the-fact time logging. | Complete |
 | **Phase 3B — BYOK Gemini Triage** | Provider-agnostic LLM client (`gemini` MVP + `openai_compatible_zdr` ready), ~100-token stateless preference summary builder, schema/WIP-guarded AI triage Q&A, and 18-case triage evaluation suite. | Complete |
-| **Phase 4 — 3D Galaxy & Rituals** | Lazy-loaded `react-force-graph-3d` view with WebGL fallback, fog-of-war / skill-tree node styling, camera fly-to recommended node (habits kept separate), Weekend Macro-Planning view (Active Orbit slots, Idea Vault search/promote, cycle progress), and Quarterly Sit-Down Mode (90-day reflection → 4 × 3-week cycles). | Complete |
-| **Post-Audit Hardening** | First-device onboarding writes initial encrypted `/graph.enc.json` before saving locally; customizable 5-weight sliders with live normalization preview & reset defaults in Compass; offline `409 CONFLICT` detection + recovery UI (*Pull Latest Remote* / *Force Push Local Changes*). | Complete |
+| **Phase 4 — 3D Galaxy & Rituals** | Lazy-loaded `react-force-graph-3d` view with WebGL fallback, fog-of-war / skill-tree node styling, camera fly-to recommended node (habits kept separate), Weekend Macro-Planning view, and Quarterly Sit-Down Mode (90-day reflection → 4 × 3-week cycles + suggested review/rest week). | Complete |
+| **v1.1 Data Safety & Focus** | Queue captures & cache edits locally on *any* GitHub failure (401/403/409/429/5xx); sync on `visibilitychange`; confirm before vault reset; total cap (`3` active initiatives across all domains); **Main / Small / Trial** slots; fixed **Main project boost** (`+0.25`, immune to weight learning); `want_to` / `have_to` / `feel_should` activation guard; `doneDefinition`; Done/Drop with optional `dropLesson` (dropped items unblock dependents). | Complete |
 
-### Latest Automated Verification (`f94df5b`)
+### Latest Automated Verification
 - **Typecheck** (`npm run typecheck`): **PASS** (0 errors)
 - **Lint** (`npm run lint`): **PASS** (0 errors/warnings)
-- **Unit & E2E Tests** (`vitest run`): **PASS — 20/20 test files, 104/104 tests passed** (includes multi-device mocked GitHub E2E lifecycle, 18-case mocked triage eval, Web Crypto round-trip & tamper tests, IndexedDB v1→v2 upgrade, and 409 conflict recovery)
+- **Unit & E2E Tests** (`vitest run`): **PASS — 21/21 test files, 120/120 tests passed** (includes `dataSafety.test.ts` covering HTTP 401/403/409/429/500/503 queueing, online conflict resolution, total cap = 3, `feel_should` guard, Main slot boost, and `dropNodeWithLesson`)
 - **Production PWA Build** (`vite build`): **PASS** (`base: '/xTracker/'`, lazy-split `Galaxy3DCanvas`, Workbox service worker precache generated)
-- **Data Repo Safety:** `../xTracker_Data/` is clean (`inbox/.gitkeep` and empty `README.md`); automated tests always mock GitHub and `fake-indexeddb`.
+- **Data Repo Safety:** `../xTracker_Data/` is untouched by automated tests (tests always mock GitHub and `fake-indexeddb`).
 
 ### Remaining Manual Testing Checklist
 - [ ] Confirm `CI & Deploy to GitHub Pages` is green in the GitHub **Actions** tab and verify `https://abacoder-bit.github.io/xTracker/` loads and installs as a PWA.

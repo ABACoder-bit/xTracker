@@ -22,9 +22,19 @@ export function addGraphNode(
     throw new Error('Node estimatedMinutes must be a positive finite number.');
   }
   if (node.type === 'initiative' && node.status === 'active_orbit') {
+    if (node.reason === 'feel_should') {
+      throw new Error(
+        `Cannot activate "${node.title}" while its reason is "feel_should". Restate it as a "want_to" or "have_to" first.`,
+      );
+    }
     const check = canActivateInitiative(graph, node.domain);
     if (!check.allowed) {
-      throw new WipCapExceededError(node.domain, check.cap, check.activeIds);
+      throw new WipCapExceededError(
+        node.domain,
+        check.cap,
+        check.activeIds,
+        check.totalCapReached,
+      );
     }
   }
   for (const dep of node.dependencies) {

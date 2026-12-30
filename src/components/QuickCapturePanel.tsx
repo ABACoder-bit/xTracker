@@ -36,7 +36,9 @@ export function QuickCapturePanel() {
       setNotice(
         result.status === 'synced'
           ? `Encrypted and saved to ${result.path}.`
-          : `Offline: encrypted and queued locally (${result.path}).`,
+          : result.syncError
+            ? `Saved on this device and will retry on the next sync. GitHub said: ${result.syncError}`
+            : `Offline: encrypted and queued locally (${result.path}).`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to capture item.');

@@ -2,15 +2,22 @@ import { useMemo, useState } from 'react';
 import {
   ENERGY_LEVELS,
   HORIZONS,
+  INITIATIVE_SLOTS,
   LIFE_DOMAINS,
   QUALITATIVE_PRIORITIES,
+  dropNodeWithLesson,
+  getActiveInitiatives,
+  getTotalWipCap,
   getUnlockedSkills,
   setNodeStatus,
   swapActiveInitiative,
+  updateInitiativeMeta,
   updateWipConfig,
   type EnergyLevel,
+  type GraphNode,
   type Horizon,
   type IdeaVaultItem,
+  type InitiativeSlot,
   type LifeDomain,
   type QualitativePriority,
 } from '../engine/index.ts';
@@ -79,6 +86,9 @@ export function WeekendPlanningPanel() {
     );
   }
 
+  const activeTotal = getActiveInitiatives(graph).length;
+  const totalCap = getTotalWipCap(graph.wipConfig);
+
   async function runMutation(
     fn: Parameters<typeof mutateGraphAndPersist>[0]['updater'],
     successMsg: string,
@@ -96,6 +106,46 @@ export function WeekendPlanningPanel() {
     } finally {
       setBusy(false);
     }
+  }
+
+  function renderFinishButtons(init: GraphNode) {
+    return (
+      <>
+        <button
+          type="button"
+          className="btn-inline"
+          disabled={busy}
+          onClick={() =>
+            void runMutation(
+              (g, now) => setNodeStatus(g, init.id, 'completed', now),
+              `Finished "${init.title}".`,
+            )
+          }
+        >
+          Done
+        </button>
+        <button
+          type="button"
+          className="btn-inline"
+          disabled={busy}
+          onClick={() => {
+            if (!window.confirm(`Drop "${init.title}"? Compass will stop suggesting it.`)) return;
+            const lesson = window.prompt(
+              `Optional one-line lesson from dropping "${init.title}":`,
+              '',
+            );
+            void runMutation(
+              (g, now) => dropNodeWithLesson(g, init.id, lesson ?? undefined, now),
+              lesson?.trim()
+                ? `Dropped "${init.title}" (lesson saved).`
+                : `Dropped "${init.title}".`,
+            );
+          }}
+        >
+          Drop
+        </button>
+      </>
+    );
   }
 
   function openPromoteModal(idea: IdeaVaultItem) {
@@ -186,7 +236,32 @@ export function WeekendPlanningPanel() {
           <h2 id="weekend-wip-heading" className="card-title">
             Active Orbit Slots (Per-Domain WIP Control)
           </h2>
-          <span className="muted-note">Default cap: {graph.wipConfig.defaultCap}</span>
+          <span className="badge">
+            {activeTotal} / {totalCap} active in total
+          </span>
+        </div>
+        <div className="wip-cap-row">
+          <label htmlFor="cap-total" className="muted-note">
+            Total Cap (all domains):
+          </label>
+          <select
+            id="cap-total"
+            value={totalCap}
+            disabled={busy}
+            onChange={(e) => {
+              const nextTotal = Number(e.target.value);
+              void runMutation(
+                (g, now) => updateWipConfig(g, { ...g.wipConfig, totalCap: nextTotal }, now),
+                `Updated total cap to ${nextTotal}.`,
+              );
+            }}
+          >
+            {Array.from({ length: Math.max(6, totalCap) }, (_, i) => i + 1).map((n) => (
+              <option key={n} value={n} disabled={n < activeTotal}>
+                {n}
+              </option>
+            ))}
+          </select>
         </div>
 
         <div className="domain-grid">
@@ -254,7 +329,42 @@ export function WeekendPlanningPanel() {
                   <ul className="ritual-list">
                     {entry.activeInitiatives.map((init) => (
                       <li key={init.id} className="ritual-list-row">
-                        <span>{init.title}</span>
+                        <div style={{ flex: '1 1 12rem' }}>
+                          <strong>{init.title}</strong>
+                          {init.slot ? (
+                            <span className="badge" style={{ marginLeft: '0.45rem' }}>
+                              {init.slot}
+                            </span>
+                          ) : null}
+                          {init.doneDefinition ? (
+                            <div className="muted-note">Done: {init.doneDefinition}</div>
+                          ) : null}
+                        </div>
+                        <select
+                          aria-label={`Slot for ${init.title}`}
+                          value={init.slot ?? ''}
+                          disabled={busy}
+                          onChange={(e) => {
+                            const nextSlot = e.target.value as InitiativeSlot | '';
+                            void runMutation(
+                              (g, now) =>
+                                updateInitiativeMeta(
+                                  g,
+                                  init.id,
+                                  { slot: nextSlot || undefined },
+                                  now,
+                                ),
+                              `Updated slot for "${init.title}".`,
+                            );
+                          }}
+                        >
+                          <option value="">No slot</option>
+                          {INITIATIVE_SLOTS.map((s) => (
+                            <option key={s} value={s}>
+                              {s}
+                            </option>
+                          ))}
+                        </select>
                         <button
                           type="button"
                           className="btn-inline"
@@ -268,6 +378,7 @@ export function WeekendPlanningPanel() {
                         >
                           Hibernate
                         </button>
+                        {renderFinishButtons(init)}
                       </li>
                     ))}
                   </ul>
@@ -318,6 +429,7 @@ export function WeekendPlanningPanel() {
                           >
                             {needsSwap ? 'Swap In' : 'Activate'}
                           </button>
+                          {renderFinishButtons(hib)}
                         </li>
                       ))}
                     </ul>

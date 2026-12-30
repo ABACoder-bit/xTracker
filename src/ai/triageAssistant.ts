@@ -447,7 +447,9 @@ export function parseAndValidateAiTriageResponse(options: {
       if (!wipCheck.allowed && !swapHibernateId) {
         finalDestination = 'hibernating';
         wipAdjusted = true;
-        wipAdjustmentNote = `Domain "${domain}" is at WIP cap (${wipCheck.activeCount}/${wipCheck.cap}); routed to Hibernating unless you choose an initiative to swap.`;
+        wipAdjustmentNote = wipCheck.totalCapReached
+          ? `You already have ${wipCheck.totalCapReached} active initiatives in total; routed to Hibernating.`
+          : `Domain "${domain}" is at WIP cap (${wipCheck.activeCount}/${wipCheck.cap}); routed to Hibernating unless you choose an initiative to swap.`;
         const activeTitles = getActiveInitiativesForDomain(options.graph, domain).map(
           (n) => `Swap out "${n.title}"`,
         );

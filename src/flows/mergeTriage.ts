@@ -11,6 +11,8 @@ import {
   type HabitsDocument,
   type Horizon,
   type InboxCapturePayload,
+  type InitiativeReason,
+  type InitiativeSlot,
   type LifeDomain,
   type NodeDependency,
   type QualitativePriority,
@@ -57,6 +59,9 @@ export type TriageDecision =
       cycleId?: string;
       skillUnlocked?: string;
       swapHibernateId?: string;
+      slot?: InitiativeSlot;
+      reason?: InitiativeReason;
+      doneDefinition?: string;
     }
   | {
       destination: 'idea_vault';
@@ -295,6 +300,11 @@ export function applyTriageDecision(
       : {}),
     ...(decision.parentId?.trim() ? { parentId: decision.parentId.trim() } : {}),
     ...(decision.cycleId?.trim() ? { cycleId: decision.cycleId.trim() } : {}),
+    ...(decision.slot ? { slot: decision.slot } : {}),
+    ...(decision.reason ? { reason: decision.reason } : {}),
+    ...(decision.doneDefinition?.trim()
+      ? { doneDefinition: decision.doneDefinition.trim() }
+      : {}),
     createdAt: capture.capturedAt,
     updatedAt: now,
     lastTouchedAt: now,

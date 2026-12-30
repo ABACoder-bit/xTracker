@@ -8,6 +8,8 @@ import {
   HABITS_SCHEMA_VERSION,
   HABIT_REPEATABILITIES,
   HORIZONS,
+  INITIATIVE_REASONS,
+  INITIATIVE_SLOTS,
   LIFE_DOMAINS,
   NODE_STATUSES,
   NODE_TYPES,
@@ -206,9 +208,16 @@ function validateWipConfig(raw: unknown): WipConfig {
     }
     overrides[domain as LifeDomain] = cap;
   }
+  if (
+    raw.totalCap !== undefined &&
+    (typeof raw.totalCap !== 'number' || !Number.isInteger(raw.totalCap) || raw.totalCap < 1)
+  ) {
+    throw new SchemaValidationError('wipConfig.totalCap must be an integer >= 1.');
+  }
   return {
     defaultCap: raw.defaultCap,
     domainOverrides: overrides,
+    ...(raw.totalCap !== undefined ? { totalCap: raw.totalCap } : {}),
   };
 }
 
@@ -277,6 +286,32 @@ function validateGraphNode(raw: unknown, index: number): GraphNode {
       : {}),
     ...(typeof raw.cycleId === 'string' && raw.cycleId.trim()
       ? { cycleId: raw.cycleId.trim() }
+      : {}),
+    ...(raw.slot !== undefined
+      ? { slot: assertOneOf(raw.slot, INITIATIVE_SLOTS, `nodes[${index}].slot`) }
+      : {}),
+    ...(raw.reason !== undefined
+      ? { reason: assertOneOf(raw.reason, INITIATIVE_REASONS, `nodes[${index}].reason`) }
+      : {}),
+    ...(typeof raw.doneDefinition === 'string' && raw.doneDefinition.trim()
+      ? { doneDefinition: raw.doneDefinition.trim() }
+      : {}),
+    ...(typeof raw.dropLesson === 'string' && raw.dropLesson.trim()
+      ? { dropLesson: raw.dropLesson.trim() }
+      : {}),
+    ...(raw.cyclesContinued !== undefined
+      ? (() => {
+          if (
+            typeof raw.cyclesContinued !== 'number' ||
+            !Number.isInteger(raw.cyclesContinued) ||
+            raw.cyclesContinued < 0
+          ) {
+            throw new SchemaValidationError(
+              `nodes[${index}].cyclesContinued must be a non-negative integer.`,
+            );
+          }
+          return { cyclesContinued: raw.cyclesContinued };
+        })()
       : {}),
     createdAt,
     updatedAt,

@@ -73,6 +73,13 @@ export function App() {
     }
   }
 
+  function handleResetVault() {
+    const warning = hasDirtyChanges
+      ? 'This device has changes that are NOT on GitHub yet. Resetting deletes them permanently. Reset anyway?'
+      : 'Remove the vault key, token and local copy from this device? Your encrypted data stays on GitHub.';
+    if (window.confirm(warning)) void resetDeviceVault();
+  }
+
   useEffect(() => {
     void hydrateFromVault();
   }, [hydrateFromVault]);
@@ -89,8 +96,16 @@ export function App() {
       // Serialized on storeMutationChain so reconnect flushes never drop behind offline mutations
       void syncWorkspace();
     };
+    // Coming back to the app (phone unlock, tab switch) pulls changes made on other devices.
+    const handleVisible = () => {
+      if (document.visibilityState === 'visible') void syncWorkspace();
+    };
     window.addEventListener('online', handleOnline);
-    return () => window.removeEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisible);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisible);
+    };
   }, [vaultState, syncWorkspace]);
 
   const hasDirtyChanges = graphDirty || habitsDirty || queuedCount > 0;
@@ -331,7 +346,7 @@ export function App() {
               <button
                 type="button"
                 className="btn-secondary"
-                onClick={() => void resetDeviceVault()}
+                onClick={handleResetVault}
               >
                 Reset Local Device Vault
               </button>

@@ -216,7 +216,7 @@ describe('offlineSync (captureToInboxOrQueue & flushOfflineQueue)', () => {
     expect(first.path).not.toBe(second.path);
   });
 
-  it('stops flushOfflineQueue early on UNAUTHORIZED without touching later items, and rethrows non-network errors on capture', async () => {
+  it('stops flushOfflineQueue early on UNAUTHORIZED without touching later items, and queues captures GitHub rejects', async () => {
     const vault = createTestVault('early-stop-auth');
 
     await expect(
@@ -248,7 +248,10 @@ describe('offlineSync (captureToInboxOrQueue & flushOfflineQueue)', () => {
         client: unauthorizedClient,
         isOnline: true,
       }),
-    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    ).resolves.toMatchObject({ status: 'queued', syncError: expect.stringContaining('401') });
+    for (const item of await vault.listQueuedCaptures()) {
+      await vault.removeQueuedCapture(item.id);
+    }
 
     for (let i = 1; i <= 3; i++) {
       await captureToInboxOrQueue({

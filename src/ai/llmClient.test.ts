@@ -377,6 +377,7 @@ describe('buildStatelessPreferenceSummary', () => {
 
     // Verify truncation cap when all 6 domains are full
     let fullGraph = createEmptyGraphDocument(NOW);
+    fullGraph.wipConfig.totalCap = 12;
     const domains = [
       'work_career',
       'learning_skills',

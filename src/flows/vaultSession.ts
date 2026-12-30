@@ -78,7 +78,8 @@ export async function createSyncClientFromVault(
 /**
  * Encrypts modified `GraphDocument` and/or `HabitsDocument` with the non-extractable
  * vault key (fresh 12-byte IV per write), writes to GitHub when online, and caches
- * the encrypted envelopes in IndexedDB (`dirty: true` if offline or network error).
+ * the encrypted envelopes in IndexedDB (`dirty: true` if offline or GitHub failed).
+ * Rejections (401/403/409/5xx) are re-thrown after the local cache is saved.
  */
 export async function persistGraphAndHabits(
   options: PersistVaultDocsOptions,
@@ -101,6 +102,7 @@ export async function persistGraphAndHabits(
   let graphDirty = existingGraphCache?.dirty ?? false;
   let habitsDirty = existingHabitsCache?.dirty ?? false;
   let syncedToRemote = canSync;
+  let rejection: GitHubSyncError | undefined;
 
   if (saveGraph) {
     const graphEnvelope = await encryptJson(options.graph, keyRecord.key, keyRecord.kdf);
@@ -110,11 +112,13 @@ export async function persistGraphAndHabits(
         graphSha = res.sha;
         graphDirty = false;
       } catch (err) {
-        if (err instanceof GitHubSyncError && err.code === 'NETWORK_ERROR') {
-          graphDirty = true;
-          syncedToRemote = false;
-        } else {
+        if (!(err instanceof GitHubSyncError)) {
           throw err;
+        }
+        graphDirty = true;
+        syncedToRemote = false;
+        if (err.code !== 'NETWORK_ERROR') {
+          rejection = rejection ?? err;
         }
       }
     } else {
@@ -139,11 +143,13 @@ export async function persistGraphAndHabits(
         habitsSha = res.sha;
         habitsDirty = false;
       } catch (err) {
-        if (err instanceof GitHubSyncError && err.code === 'NETWORK_ERROR') {
-          habitsDirty = true;
-          syncedToRemote = false;
-        } else {
+        if (!(err instanceof GitHubSyncError)) {
           throw err;
+        }
+        habitsDirty = true;
+        syncedToRemote = false;
+        if (err.code !== 'NETWORK_ERROR') {
+          rejection = rejection ?? err;
         }
       }
     } else {
@@ -158,6 +164,11 @@ export async function persistGraphAndHabits(
       dirty: habitsDirty,
       updatedAt: now,
     });
+  }
+
+  // Thrown only after the local encrypted cache is written, so the change is never lost.
+  if (rejection) {
+    throw rejection;
   }
 
   return {

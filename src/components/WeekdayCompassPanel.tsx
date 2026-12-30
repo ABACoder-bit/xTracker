@@ -5,6 +5,7 @@ import {
   ENERGY_LEVELS,
   MAX_FEATURE_WEIGHT,
   MIN_FEATURE_WEIGHT,
+  dropNodeWithLesson,
   normalizeWeights,
   recommendNextAction,
   type AdaptiveScoringWeights,
@@ -289,6 +290,31 @@ export function WeekdayCompassPanel() {
     }
   }
 
+  async function handleDrop(candidate: ScoredCandidate) {
+    if (!window.confirm(`Drop "${candidate.title}"? Compass will stop suggesting it.`)) return;
+    const lesson = window.prompt(
+      `Optional one-line lesson from dropping "${candidate.title}":`,
+      '',
+    );
+    setError(null);
+    setBanner(null);
+    setBusy(true);
+    try {
+      await mutateGraphAndPersist({
+        updater: (g, now) => dropNodeWithLesson(g, candidate.id, lesson ?? undefined, now),
+      });
+      setBanner(
+        lesson?.trim()
+          ? `Dropped "${candidate.title}" (lesson saved).`
+          : `Dropped "${candidate.title}".`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to drop item.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function renderCandidateCard(
     candidate: ScoredCandidate,
     label: string,
@@ -336,6 +362,16 @@ export function WeekdayCompassPanel() {
               onClick={() => focusNodeInGalaxy(candidate.id)}
             >
               View in 3D Galaxy
+            </button>
+          ) : null}
+          {candidate.kind === 'node' ? (
+            <button
+              type="button"
+              className="btn-inline"
+              disabled={busy}
+              onClick={() => void handleDrop(candidate)}
+            >
+              Drop
             </button>
           ) : null}
           {presentationMode === 'reroll' &&

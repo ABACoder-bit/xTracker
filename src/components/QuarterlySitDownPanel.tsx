@@ -378,6 +378,20 @@ export function QuarterlySitDownPanel() {
         {graph.cycles.length > 0 ? (
           <div className="deferred-log-box">
             <h3 className="pick-title">Cycles ({graph.cycles.length})</h3>
+            {(() => {
+              const latestEndMs = Math.max(
+                ...graph.cycles.map((c) => Date.parse(c.endDate)).filter((n) => !Number.isNaN(n)),
+              );
+              if (!Number.isFinite(latestEndMs)) return null;
+              const restStart = new Date(latestEndMs + 1).toISOString().slice(0, 10);
+              const restEnd = new Date(latestEndMs + 7 * 86_400_000).toISOString().slice(0, 10);
+              return (
+                <p className="muted-note" style={{ margin: 0 }}>
+                  Suggested review &amp; rest week after Cycle 4: <strong>{restStart}</strong> →{' '}
+                  <strong>{restEnd}</strong>
+                </p>
+              );
+            })()}
             <ul className="ritual-list">
               {graph.cycles.map((cycle) => (
                 <li key={cycle.id} className="ritual-list-row">

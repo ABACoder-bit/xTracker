@@ -1,14 +1,15 @@
 import { computeGraphUnlockValue, isNodeUnlocked } from './dependencies.ts';
-import type {
-  AdaptiveScoringWeights,
-  EnergyLevel,
-  GraphDocument,
-  GraphNode,
-  HabitsDocument,
-  LifeDomain,
-  QualitativePriority,
-  RecurringHabit,
-  WeightLearningStats,
+import {
+  MAIN_SLOT_SCORE_BOOST,
+  type AdaptiveScoringWeights,
+  type EnergyLevel,
+  type GraphDocument,
+  type GraphNode,
+  type HabitsDocument,
+  type LifeDomain,
+  type QualitativePriority,
+  type RecurringHabit,
+  type WeightLearningStats,
 } from './types.ts';
 
 export const MIN_FEATURE_WEIGHT = 0.05 as const;
@@ -333,6 +334,7 @@ export function getEligibleCandidates(
 
     const isHibernatingWithDeadline =
       (node.status === 'hibernating' || parent?.status === 'hibernating') &&
+      parent?.status !== 'archived' &&
       deadlineApproaching;
 
     if (inActiveOrbit || isHibernatingWithDeadline) {
@@ -399,12 +401,14 @@ export function rankCandidates(
         staleness: computeStaleness(node.lastTouchedAt, nowMs),
       };
 
-      const score =
+      const weightedScore =
         weights.urgency * features.urgency +
         weights.moodEnergyFit * features.moodEnergyFit +
         weights.graphUnlockValue * features.graphUnlockValue +
         weights.activeCycle * features.activeCycle +
         weights.staleness * features.staleness;
+      const isMainBoosted = node.slot === 'main' || parent?.slot === 'main';
+      const score = isMainBoosted ? weightedScore + MAIN_SLOT_SCORE_BOOST : weightedScore;
 
       scored.push({
         id: node.id,
@@ -415,7 +419,9 @@ export function rankCandidates(
         energyLevel: node.energyLevel,
         score,
         features,
-        reason: summarizeReason(features),
+        reason: isMainBoosted
+          ? `${summarizeReason(features)} (Main project boost)`
+          : summarizeReason(features),
         node,
       });
     } else {
